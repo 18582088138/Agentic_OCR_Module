@@ -1,0 +1,28 @@
+# Agentic OCR 配置 / config
+# 运行时只加载一个 backend；切换 OCR 大模型 = 改这里的 backend 一行（需求 7）。
+# One backend loaded per run. Switch model by changing `backend`.
+
+backend: mineru          # mineru | glmocr | paddleocr_vl | api | dummy
+device: auto             # auto | xpu | gpu | cuda | npu | cpu
+models_dir: null         # 权重根目录；null=后端默认(ocr_verify/models)
+output_dir: ./outputs
+pdf_dpi: 200
+save_roi: true
+
+# --- 后端特定子配置 / per-backend options（仅选中的那个生效）---
+mineru:
+  mineru_backend: vlm-engine        # vlm-engine(默认,最快) | pipeline
+  model_id: OpenDataLab/MinerU2.5-2509-1.2B
+
+glmocr:
+  model_path: null                  # 本地权重目录；null=按 model_id 解析
+  model_id: zai-org/GLM-OCR
+
+paddleocr_vl:
+  model_path: null
+  model_id: PaddlePaddle/PaddleOCR-VL
+
+api:
+  base_url: https://openrouter.ai/api/v1
+  model: null                       # 例：qwen/qwen2.5-vl-72b-instruct
+  api_key_env: OPENROUTER_API_KEY   # 从该环境变量读 key
