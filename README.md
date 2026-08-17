@@ -18,13 +18,25 @@
 
 | backend | 模型 | 安装 extra | 环境要点 |
 |---|---|---|---|
-| `mineru` (默认) | MinerU2.5 | `pip install "agentic-ocr[mineru]"` | tf4.x；vlm-engine 最快 |
+| `mineru` (默认) | MinerU2.5 | 见下「MinerU 安装」 | tf4.x；vlm-engine 最快 |
 | `paddleocr_vl` | PaddleOCR-VL | `[paddleocr-vl]` | tf4.55–4.57，可与 mineru 共存 |
 | `glmocr` | GLM-OCR | `[glmocr]` | **tf≥5**，与上面两者互斥 |
 | `api` | OCR/Omni/VLM API | `[api]` | OpenAI-compatible，无需本地权重 |
 | `dummy` | — | 无 | 零依赖，离线自测流水线 |
 
-> torch(+XPU) 与 MinerU 的 Intel 加速轮子需按平台单独装（见后续 `scripts/`）；不提供一次装满的 `[all]`（版本互斥）。
+> torch(+XPU) 与 MinerU 的 Intel 加速轮子需按平台单独装；不提供一次装满的 `[all]`（版本互斥）。
+
+### MinerU 安装（Intel XPU fork）
+
+MinerU 默认后端用带 Intel XPU 加速的 fork，需 `--no-build-isolation`（代理环境无法在隔离构建里抓
+setuptools），故**单独安装**而非走 extra：
+
+```bash
+# 前置：已装 torch(+xpu)、transformers 4.x 的环境（如 conda ov_env_py312）
+pip install "git+https://github.com/18582088138/MinerU-intel-xpu.git" --no-build-isolation
+```
+
+运行 MinerU 后端务必设 `MINERU_DEVICE_MODE=xpu`（默认 cpu 会极慢）。
 
 ## 快速开始 / quick start
 
