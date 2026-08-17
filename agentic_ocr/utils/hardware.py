@@ -7,9 +7,12 @@ from __future__ import annotations
 
 
 def pick_device(prefer: str | None = None) -> str:
-    """解析设备字符串。'auto' -> xpu>cuda>cpu；'gpu'(Intel 平台)映射为 xpu。"""
-    if prefer and prefer.lower() not in ("auto", ""):
-        p = prefer.lower()
+    """解析设备字符串。'auto' -> xpu>cuda>cpu；'gpu'(Intel 平台)映射为 xpu。
+
+    对输入 strip：外部 env/config 可能带尾随空格（曾致 torch `Invalid device string: 'xpu '`）。
+    """
+    p = (prefer or "").strip().lower()
+    if p and p != "auto":
         return "xpu" if p == "gpu" else p   # Intel 平台默认 GPU=XPU
     try:
         import torch

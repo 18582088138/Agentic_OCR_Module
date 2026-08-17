@@ -72,6 +72,15 @@ def test_unknown_backend_raises():
         create_backend(Config(backend="does_not_exist"))
 
 
+def test_pick_device_strips_and_maps():
+    from agentic_ocr.utils.hardware import pick_device
+    # 尾随空格必须被吃掉（曾致 torch `Invalid device string: 'xpu '`）
+    assert pick_device("xpu ") == "xpu"
+    assert pick_device("  cpu\n") == "cpu"
+    assert pick_device("GPU") == "xpu"      # Intel 平台 GPU=XPU
+    assert pick_device("cuda") == "cuda"
+
+
 def test_datatype_hint_flows_through(tmp_path):
     src = _make_png(tmp_path / "s3.png")
     cfg = Config(backend="dummy", output_dir=str(tmp_path / "out"))

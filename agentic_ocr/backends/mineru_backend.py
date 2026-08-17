@@ -61,8 +61,9 @@ class MineruBackend(OCRBackend):
 
     def load(self) -> None:
         # 设备：config 优先，其次 env，最后自动探测 / device resolution
-        mode = os.environ.get("MINERU_DEVICE_MODE") or pick_device(self.config.device)
-        os.environ["MINERU_DEVICE_MODE"] = mode
+        # strip：env/config 可能带尾随空格 -> torch `Invalid device string: 'xpu '`
+        mode = (os.environ.get("MINERU_DEVICE_MODE") or pick_device(self.config.device)).strip()
+        os.environ["MINERU_DEVICE_MODE"] = mode          # 写回干净值，供 mineru 内部读取
         os.environ.setdefault(
             "MINERU_BACKEND", self.options.get("mineru_backend", "vlm-engine"))
         os.environ.setdefault(
