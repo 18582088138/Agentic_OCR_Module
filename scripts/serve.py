@@ -1,0 +1,65 @@
+"""最小 HTTP 服务启动 / minimal server launcher —— 跨节点可达（默认 bind 0.0.0.0）。
+
+用法 / usage:
+    # 本地/跨节点均可（其他节点用打印出的 remote 地址访问）
+    python scripts/serve.py --backend dummy --port 8000
+    MINERU_DEVICE_MODE=xpu python scripts/serve.py --backend mineru --port 8000
+
+要点：本地服务不走代理（自动清 *_PROXY + 设 NO_PROXY）；跨节点时防火墙需放行该端口。
+"""
+from __future__ import annotations
+
+import argparse
+import os
+import socket
+import sys
+from pathlib import Path
+
+# 让脚本能 import 到 agentic_ocr（无论从哪个 cwd 运行）
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+
+def _lan_ip() -> str:
+    """取本机对外 LAN IP（供其他节点访问）。"""
+    try:
+        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        s.connect(("8.8.8.8", 80))
+        ip = s.getsockname()[0]
+        s.close()
+        return ip
+    except Exception:
+        return "127.0.0.1"
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(prog="serve.py")
+    ap.add_argument("--backend", default=None, help="覆盖后端 / override backend")
+    ap.add_argument("--config", default=None)
+    ap.add_argument("--host", default="0.0.0.0", help="默认 0.0.0.0（跨节点）；本机限定用 127.0.0.1")
+    ap.add_argument("--port", type=int, default=8000)
+    args = ap.parse_args(argv)
+
+    # 本地服务不走代理 / bypass proxy for a local service
+    for k in ("HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy", "ALL_PROXY"):
+        os.environ.pop(k, None)
+    os.environ.setdefault("NO_PROXY", "localhost,127.0.0.1,0.0.0.0")
+
+    import uvicorn
+
+    from agentic_ocr.core.config import load_config
+    from agentic_ocr.server.app import create_app
+
+    cfg = load_config(args.config)
+    if args.backend:
+        cfg.backend = args.backend
+
+    ip = _lan_ip()
+    print(f"[serve] backend={cfg.backend}  device={cfg.device}  host={args.host}:{args.port}")
+    print(f"[serve] local : http://127.0.0.1:{args.port}/docs")
+    print(f"[serve] remote: http://{ip}:{args.port}/docs   ← 其他节点用此地址")
+    uvicorn.run(create_app(cfg), host=args.host, port=args.port)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
