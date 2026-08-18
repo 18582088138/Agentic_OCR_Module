@@ -72,6 +72,22 @@ def test_unknown_backend_raises():
         create_backend(Config(backend="does_not_exist"))
 
 
+def test_on_progress_callback(tmp_path):
+    src = _make_png(tmp_path / "pg.png")
+    cfg = Config(backend="dummy", output_dir=str(tmp_path / "out"))
+    events = []
+    OCRModule(cfg).process(
+        OCRRequest(path=str(src)),
+        on_progress=lambda s, d, t: events.append((s, d, t)),
+    )
+    stages = [e[0] for e in events]
+    assert stages[0] == "load"
+    assert stages[1] == "infer"           # 加载完成边界 / load-done boundary
+    assert ("page", 1, 1) in events
+    assert stages.index("infer") < stages.index("page")
+    assert stages[-1] == "export"
+
+
 def test_pick_device_strips_and_maps():
     from agentic_ocr.utils.hardware import pick_device
     # 尾随空格必须被吃掉（曾致 torch `Invalid device string: 'xpu '`）
