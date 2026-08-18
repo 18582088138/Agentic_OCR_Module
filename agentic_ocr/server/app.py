@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import base64
+import traceback
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 
@@ -50,6 +51,7 @@ def create_app(config: Config | str | None = None):
         except FileNotFoundError as e:
             raise HTTPException(404, str(e))
         except Exception as e:  # noqa: BLE001
+            traceback.print_exc()      # 完整堆栈打到服务端控制台 / full stack to server console
             raise HTTPException(500, f"{type(e).__name__}: {e}")
 
     @app.post("/ocr/upload", response_model=OCRResult)
@@ -74,6 +76,7 @@ def create_app(config: Config | str | None = None):
         try:
             return module.process(req)
         except Exception as e:  # noqa: BLE001
+            traceback.print_exc()      # 完整堆栈打到服务端控制台 / full stack to server console
             raise HTTPException(500, f"{type(e).__name__}: {e}")
 
     return app

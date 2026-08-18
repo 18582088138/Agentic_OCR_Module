@@ -15,6 +15,7 @@ import json
 import mimetypes
 import os
 import time
+import urllib.error
 import urllib.request
 import uuid
 
@@ -66,6 +67,17 @@ def main(argv: list[str] | None = None) -> int:
     t0 = time.time()
     try:
         d = _post_upload(base, args.file, args.timeout)
+    except urllib.error.HTTPError as e:
+        # 服务端 500 的真实原因在响应体里 / real cause is in the response body
+        body = ""
+        try:
+            body = e.read().decode("utf-8", "ignore")
+        except Exception:  # noqa: BLE001
+            pass
+        print(f"[error] HTTP {e.code} {e.reason} —— 服务端返回 / server said:")
+        print("  " + (body[:1500] or "(空 / empty)"))
+        print("  提示：完整堆栈见**服务端控制台**（serve.py 那个窗口）。")
+        return 3
     except Exception as e:  # noqa: BLE001
         print(f"[error] 请求失败: {type(e).__name__}: {e}")
         return 3
