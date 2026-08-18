@@ -38,9 +38,9 @@ download = ["huggingface_hub>=0.23", "modelscope>=1.15"]
 # 依赖 torch(+xpu)：需按平台单独装（见 README「安装环境」）。
 mineru = ["mineru @ git+https://github.com/18582088138/MinerU-intel-xpu.git"]
 # GLM-OCR：transformers>=5（与 mineru/paddle 的 tf4.x 互斥）。torch(+xpu) 另装。
-glmocr = ["transformers>=5.0", "accelerate>=0.30", "torchvision"]
+glmocr = ["transformers>=5.0", "accelerate>=0.30", "torchvision", "sentencepiece"]
 # PaddleOCR-VL：transformers 4.55–4.57，可与 mineru 共存。torch(+xpu) 另装。
-paddleocr-vl = ["transformers>=4.55,<5.0", "accelerate>=0.30", "einops", "torchvision"]
+paddleocr-vl = ["transformers>=4.55,<5.0", "accelerate>=0.30", "einops", "torchvision", "sentencepiece"]
 # 开发 / dev（测试 + benchmark 的可选内存统计）
 dev = ["pytest>=8", "psutil>=5.9", "httpx>=0.27"]
 # 一键装全部（除 glmocr）：mineru + paddleocr_vl（tf4.x 兼容）+ 服务/界面/API/下载/开发。

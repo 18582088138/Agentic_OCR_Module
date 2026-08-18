@@ -14,12 +14,16 @@ mineru:
   mineru_backend: vlm-engine        # vlm-engine(默认,最快) | pipeline
   model_id: OpenDataLab/MinerU2.5-2509-1.2B
 
+# 注意：model_path 必须指向**含 config.json 的具体模型目录**，不是权重根目录！
+#   对   /home/xxx/models/GLM-OCR        （里面有 config.json）
+#   错   /home/xxx/models/               （根目录 → Unrecognized model）
+#   留 null 则按 model_id 走 HF 缓存/下载（下载需代理 ON）。
 glmocr:
-  model_path: null                  # 本地权重目录；null=按 model_id 解析
+  model_path: null                  # 例: /home/xkd/Agentic_OCR_Module/models/GLM-OCR
   model_id: zai-org/GLM-OCR
 
 paddleocr_vl:
-  model_path: null
+  model_path: null                  # 例: /home/xkd/Agentic_OCR_Module/models/paddleocr_vl
   model_id: PaddlePaddle/PaddleOCR-VL
 
 api:

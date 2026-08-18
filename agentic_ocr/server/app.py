@@ -27,13 +27,27 @@ def create_app(config: Config | str | None = None):
     app = FastAPI(title="Agentic OCR Module", version="0.0.1")
     app.state.module = module
 
+    def _torch_probe() -> dict:
+        """服务进程内实际看到的 torch/加速器状态（诊断 CPU/XPU 判定用）。"""
+        try:
+            import torch
+            return {
+                "torch": torch.__version__,
+                "xpu_available": bool(hasattr(torch, "xpu") and torch.xpu.is_available()),
+                "cuda_available": bool(torch.cuda.is_available()),
+            }
+        except Exception as e:  # noqa: BLE001
+            return {"error": f"{type(e).__name__}: {e}"}
+
     @app.get("/health")
     def health() -> dict:
         return {
             "status": "ok",
             "backend": cfg.backend,
-            "device": getattr(module.backend, "device", cfg.device),
+            "config_device": cfg.device,                       # config 里请求的设备
+            "resolved_device": getattr(module.backend, "device", cfg.device),  # 实际用的设备
             "loaded": module.backend._loaded,
+            "torch": _torch_probe(),                           # 服务进程内实测
         }
 
     @app.get("/backends")
