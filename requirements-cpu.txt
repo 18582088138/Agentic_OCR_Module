@@ -1,0 +1,6 @@
+# 纯 CPU 版 torch / torchvision —— 必须**先于** extras 安装！
+#   pip install -r requirements-cpu.txt
+# 用 CPU 专用 index，避免 Linux 上 PyPI 默认拉成 CUDA 版。
+--index-url https://download.pytorch.org/whl/cpu
+torch
+torchvision

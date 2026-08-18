@@ -42,18 +42,24 @@ pip install "git+https://github.com/18582088138/MinerU-intel-xpu.git" --no-build
 
 前置：Python **3.10+**（建议独立 conda 环境）。Windows 与 Linux 步骤一致，仅解释器/激活方式不同。
 
-**① 建环境 + 装 torch（按硬件选一；本地后端都依赖）**
+> ⚠️ **顺序很重要：必须先装 torch，再装 extras。** pip 依赖元数据无法携带 index-url，若先装
+> extras，`accelerate`/`torchvision` 会从 PyPI 默认源把 torch 拉成 **CUDA 版**（Linux 上默认），
+> 在 Intel 机器上就会变成"检测不到 XPU、静默跑 CPU"（`+cu130` 那个坑）。故 torch 用带 index 的
+> `requirements-{xpu,cuda,cpu}.txt` **先装**。
+
+**① 建环境 + 装 torch（按硬件选一个 requirements 文件；本地后端都依赖）**
 ```bash
 conda create -n agentic_ocr python=3.12 -y
 conda activate agentic_ocr
-# Intel XPU（本项目验证于 torch 2.13.0+xpu / torchvision 0.28.0+xpu）
-pip install torch torchvision --index-url https://download.pytorch.org/whl/xpu
-# 或 CUDA：--index-url https://download.pytorch.org/whl/cu124  ；或纯 CPU：pip install torch torchvision
+pip install -r requirements-xpu.txt     # Intel XPU（验证于 torch 2.13.0+xpu / torchvision 0.28.0+xpu）
+# 或 NVIDIA： pip install -r requirements-cuda.txt
+# 或 纯 CPU： pip install -r requirements-cpu.txt
 ```
+装完自查（用同一个 python）：`python -c "import torch;print(torch.__version__, torch.xpu.is_available())"` → 期望 `...+xpu True`。
 
-**② 一键装本模块 + 全部依赖（除 glmocr）**
+**② 再装本模块 + 全部依赖（除 glmocr）**
 ```bash
-# [all] = mineru + paddleocr_vl + 服务/界面/API/下载/开发。含 mineru git fork → 加 --no-build-isolation
+# torch 已装好，pip 不会再替换它；[all] 含 mineru git fork → 加 --no-build-isolation
 pip install -e ".[all]" --no-build-isolation
 ```
 

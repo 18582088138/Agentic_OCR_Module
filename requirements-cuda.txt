@@ -1,0 +1,6 @@
+# NVIDIA CUDA 版 torch / torchvision —— 必须**先于** extras 安装！
+#   pip install -r requirements-cuda.txt
+# cu124 举例；按你的 CUDA 版本改 index（cu121/cu124/cu128…）。
+--extra-index-url https://download.pytorch.org/whl/cu124
+torch
+torchvision

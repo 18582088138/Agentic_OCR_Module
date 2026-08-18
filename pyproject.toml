@@ -23,7 +23,10 @@ dependencies = [
 # 各 OCR 后端的依赖按 extra 隔离安装 —— 运行时只装/加载一个后端，
 # 从而回避 transformers 版本互斥（MinerU/PaddleOCR-VL=tf4.x，GLM-OCR=tf5.x）。
 # [all] 一键装全部（除 glmocr）；glmocr(tf>=5) 因版本互斥单独装。
-# Torch(+XPU) 与 mineru 的 Intel 加速轮子需按平台单独安装，见 README。
+# ⚠️ torch / torchvision **不**列进任何 extra：pip 元数据无法携带 index-url，一旦让 extra
+#    （torchvision/accelerate）去拉 torch，Linux 上会从 PyPI 默认源装成 CUDA 版（曾致 +cu130 跑 CPU）。
+#    → torch/torchvision 必须用 requirements-{xpu,cuda,cpu}.txt **先装**（带 --index-url），再装 extras。
+# mineru 的 Intel 加速轮子也按平台单独装，见 README「安装环境」。
 [project.optional-dependencies]
 # HTTP 服务 / server（POST /ocr, /ocr/upload）
 serve = ["fastapi>=0.110", "uvicorn>=0.29", "python-multipart>=0.0.9"]
@@ -37,10 +40,10 @@ download = ["huggingface_hub>=0.23", "modelscope>=1.15"]
 # 构建里抓 setuptools），建议按 README「MinerU 安装」单独装该 fork，此处仅记录来源。
 # 依赖 torch(+xpu)：需按平台单独装（见 README「安装环境」）。
 mineru = ["mineru @ git+https://github.com/18582088138/MinerU-intel-xpu.git"]
-# GLM-OCR：transformers>=5（与 mineru/paddle 的 tf4.x 互斥）。torch(+xpu) 另装。
-glmocr = ["transformers>=5.0", "accelerate>=0.30", "torchvision", "sentencepiece"]
-# PaddleOCR-VL：transformers 4.55–4.57，可与 mineru 共存。torch(+xpu) 另装。
-paddleocr-vl = ["transformers>=4.55,<5.0", "accelerate>=0.30", "einops", "torchvision", "sentencepiece"]
+# GLM-OCR：transformers>=5（与 mineru/paddle 的 tf4.x 互斥）。torch/torchvision 用 requirements-*.txt 先装。
+glmocr = ["transformers>=5.0", "accelerate>=0.30", "sentencepiece"]
+# PaddleOCR-VL：transformers 4.55–4.57，可与 mineru 共存。torch/torchvision 用 requirements-*.txt 先装。
+paddleocr-vl = ["transformers>=4.55,<5.0", "accelerate>=0.30", "einops", "sentencepiece"]
 # 开发 / dev（测试 + benchmark 的可选内存统计）
 dev = ["pytest>=8", "psutil>=5.9", "httpx>=0.27"]
 # 一键装全部（除 glmocr）：mineru + paddleocr_vl（tf4.x 兼容）+ 服务/界面/API/下载/开发。

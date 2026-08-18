@@ -1,0 +1,7 @@
+# Intel XPU 版 torch / torchvision —— 必须**先于** extras 安装！
+# Install FIRST (before `pip install -e ".[all]"`), so accelerate/torchvision 不会从 PyPI 拉成 CUDA 版。
+#   pip install -r requirements-xpu.txt
+# 本项目验证于以下版本（Intel Arc / Level-Zero）。
+--extra-index-url https://download.pytorch.org/whl/xpu
+torch==2.13.0+xpu
+torchvision==0.28.0+xpu
