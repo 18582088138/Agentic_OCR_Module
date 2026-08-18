@@ -24,7 +24,7 @@
 | `api` | OCR/Omni/VLM API | `[api]` | OpenAI-compatible，无需本地权重 |
 | `dummy` | — | 无 | 零依赖，离线自测流水线 |
 
-> torch(+XPU) 与 MinerU 的 Intel 加速轮子需按平台单独装；不提供一次装满的 `[all]`（版本互斥）。
+> 一键装：`pip install -e ".[all]" --no-build-isolation`（含除 glmocr 外的全部）；`glmocr` 因 tf 版本互斥单独装。torch(+XPU) 按平台单独装（见「安装环境」）。
 
 ### MinerU 安装（Intel XPU fork）
 
@@ -37,6 +37,51 @@ pip install "git+https://github.com/18582088138/MinerU-intel-xpu.git" --no-build
 ```
 
 运行 MinerU 后端务必设 `MINERU_DEVICE_MODE=xpu`（默认 cpu 会极慢）。
+
+## 安装环境 / installation
+
+前置：Python **3.10+**（建议独立 conda 环境）。Windows 与 Linux 步骤一致，仅解释器/激活方式不同。
+
+**① 建环境 + 装 torch（按硬件选一；本地后端都依赖）**
+```bash
+conda create -n agentic_ocr python=3.12 -y
+conda activate agentic_ocr
+# Intel XPU（本项目验证于 torch 2.13.0+xpu / torchvision 0.28.0+xpu）
+pip install torch torchvision --index-url https://download.pytorch.org/whl/xpu
+# 或 CUDA：--index-url https://download.pytorch.org/whl/cu124  ；或纯 CPU：pip install torch torchvision
+```
+
+**② 一键装本模块 + 全部依赖（除 glmocr）**
+```bash
+# [all] = mineru + paddleocr_vl + 服务/界面/API/下载/开发。含 mineru git fork → 加 --no-build-isolation
+pip install -e ".[all]" --no-build-isolation
+```
+
+**③ 需要 GLM-OCR 时再单独装（tf≥5，与上面互斥 → 建议独立 conda 环境）**
+```bash
+pip install -e ".[glmocr]"
+```
+> ⚠️ **transformers 版本互斥**：`[all]` 里的 mineru/paddleocr_vl 用 tf4.x（可同环境）；`glmocr` 用 tf≥5，故**不**并入 `[all]`，需单独环境安装。
+
+<details><summary>按后端精简安装（可选，不想装全部时）</summary>
+
+```bash
+pip install -e ".[serve,gui,api,download]"                # 仅服务/界面/API/下载
+pip install "git+https://github.com/18582088138/MinerU-intel-xpu.git" --no-build-isolation  # MinerU
+pip install -e ".[paddleocr-vl]"                          # PaddleOCR-VL
+```
+</details>
+
+**④ 下载权重**
+```bash
+python scripts/download_models.py mineru            # 默认 HuggingFace
+python scripts/download_models.py glmocr --source modelscope
+```
+
+**Windows / Linux 差异**
+- 激活环境：两者都 `conda activate agentic_ocr`（Windows 用 cmd/Anaconda Prompt）。
+- 代理：模型**下载**需代理 ON；**本地服务**需代理 OFF（`serve.py`/下载脚本已自动处理）。
+- 防火墙（仅跨节点）：Windows `netsh advfirewall`；Linux `firewall-cmd`/`ufw` 放行端口。
 
 ## 快速开始 / quick start
 
@@ -71,6 +116,51 @@ python benchmarks/bench.py --backend paddleocr_vl --pages 1,16   # ov_env_py312
 python benchmarks/bench.py --backend glmocr --pages 1,16         # conda test_py312
 ```
 
+## HTTP 服务 · 最小实现跨节点测试 / minimal HTTP test
+
+两个独立脚本：`scripts/serve.py`（服务端，默认 bind `0.0.0.0` 跨节点可达）+ `scripts/client.py`
+（客户端，**纯 Python 标准库**，拷到任意有 Python 的节点即可用，**无需安装本模块**）。
+
+**① 服务端（任一节点）** — 启动后打印 local / remote 地址，跨节点用 remote 那行：
+
+```bash
+# Linux (bash)
+MINERU_DEVICE_MODE=xpu python scripts/serve.py --backend mineru --port 8000
+python scripts/serve.py --backend dummy --port 8000        # 秒级验证通路
+```
+```bat
+:: Windows (cmd)
+set MINERU_DEVICE_MODE=xpu
+python scripts\serve.py --backend mineru --port 8000
+```
+
+**② 客户端（本机或其他节点）** — 本机用 `127.0.0.1`，跨节点用服务端的 IP：
+
+```bash
+# Linux (bash)
+python scripts/client.py --url http://127.0.0.1:8000    --file /path/page.png
+python scripts/client.py --url http://10.239.1.23:8000  --file /path/doc.pdf --out result.json
+```
+```bat
+:: Windows (cmd)
+python scripts\client.py --url http://127.0.0.1:8000   --file C:/path/page.png
+python scripts\client.py --url http://10.239.1.23:8000 --file C:/path/doc.pdf --out result.json
+```
+
+**③ curl / 浏览器直测（Windows 10+ 与 Linux 都自带 curl）**
+
+```bash
+curl -s http://127.0.0.1:8000/health
+curl -s -X POST http://127.0.0.1:8000/ocr/upload -F "file=@/path/page.png"   # Windows 路径用 C:/...
+```
+浏览器交互式：打开 `http://<服务端IP>:8000/docs`（Swagger，选文件 → Execute）。
+
+**跨节点要点**
+- 服务端必须 bind `0.0.0.0`（`serve.py` 默认）；`127.0.0.1` 只能本机连。
+- 防火墙放行端口：Windows `netsh advfirewall firewall add rule name="aocr8000" dir=in action=allow protocol=TCP localport=8000`；Linux `sudo firewall-cmd --add-port=8000/tcp` 或 `sudo ufw allow 8000`。
+- 代理：`client.py` 已强制不走代理；若用 `curl` 手测内网 IP，加 `--noproxy '*'` 或设 `NO_PROXY`。
+- 超时：mineru **首个**请求要加载模型（几分钟），`client.py` 默认 `--timeout 1800`。
+
 ## 状态 / status（M0–M4 完成并在真实扫描页验证）
 
 | 后端 | 验证 | 每页耗时(page_001, XPU) | 产出 |
@@ -81,7 +171,7 @@ python benchmarks/bench.py --backend glmocr --pages 1,16         # conda test_py
 | api | ✅ mock | 取决于服务 | md（无几何） |
 | dummy | ✅ 离线 | <0.1s | 流水线自测 |
 
-- 库调用 / CLI / FastAPI 服务 / NiceGUI 四条路径均跑通；离线套件 **17 passed / 3 skipped**（重 E2E 守卫，opt-in）。
+- 库调用 / CLI / FastAPI 服务 / NiceGUI 四条路径均跑通；离线套件 **19 passed / 3 skipped**（重 E2E 守卫，opt-in）。
 - 后续 M5：手写/印刷区分 · OpenVINO-NPU · MCP 封装 · 部署打包（Docker / exe / wheel）。
 
 ## 测试 / test

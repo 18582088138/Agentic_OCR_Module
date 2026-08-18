@@ -22,18 +22,31 @@ dependencies = [
 
 # 各 OCR 后端的依赖按 extra 隔离安装 —— 运行时只装/加载一个后端，
 # 从而回避 transformers 版本互斥（MinerU/PaddleOCR-VL=tf4.x，GLM-OCR=tf5.x）。
-# NOTE: 不提供能一次装满所有后端的 [all] —— 它们的 transformers 版本互斥。
+# [all] 一键装全部（除 glmocr）；glmocr(tf>=5) 因版本互斥单独装。
 # Torch(+XPU) 与 mineru 的 Intel 加速轮子需按平台单独安装，见 README。
 [project.optional-dependencies]
+# HTTP 服务 / server（POST /ocr, /ocr/upload）
 serve = ["fastapi>=0.110", "uvicorn>=0.29", "python-multipart>=0.0.9"]
+# 轻量界面 / GUI
 gui = ["nicegui>=2.0"]
+# 云 API 后端 / remote VLM API backend（OpenAI-compatible）
 api = ["openai>=1.30", "httpx>=0.27"]
+# 模型下载脚本 / model download（scripts/download_models.py）
+download = ["huggingface_hub>=0.23", "modelscope>=1.15"]
 # MinerU 用 Intel XPU fork（含 XPU 加速 PR）。因需 --no-build-isolation（代理环境无法在隔离
 # 构建里抓 setuptools），建议按 README「MinerU 安装」单独装该 fork，此处仅记录来源。
+# 依赖 torch(+xpu)：需按平台单独装（见 README「安装环境」）。
 mineru = ["mineru @ git+https://github.com/18582088138/MinerU-intel-xpu.git"]
+# GLM-OCR：transformers>=5（与 mineru/paddle 的 tf4.x 互斥）。torch(+xpu) 另装。
 glmocr = ["transformers>=5.0", "accelerate>=0.30", "torchvision"]
-paddleocr-vl = ["transformers>=4.55,<5.0", "einops"]
-dev = ["pytest>=8"]
+# PaddleOCR-VL：transformers 4.55–4.57，可与 mineru 共存。torch(+xpu) 另装。
+paddleocr-vl = ["transformers>=4.55,<5.0", "accelerate>=0.30", "einops", "torchvision"]
+# 开发 / dev（测试 + benchmark 的可选内存统计）
+dev = ["pytest>=8", "psutil>=5.9", "httpx>=0.27"]
+# 一键装全部（除 glmocr）：mineru + paddleocr_vl（tf4.x 兼容）+ 服务/界面/API/下载/开发。
+# glmocr(tf>=5) 与它们版本互斥 → 单独 pip install ".[glmocr]"。torch(+xpu) 按平台单独装（见 README）。
+# 因含 mineru 的 git fork，安装时需加 --no-build-isolation（见 README「安装环境」）。
+all = ["agentic-ocr[serve,gui,api,download,paddleocr-vl,mineru,dev]"]
 
 [project.scripts]
 agentic-ocr = "agentic_ocr.cli:main"
