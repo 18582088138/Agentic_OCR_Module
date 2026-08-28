@@ -10,19 +10,50 @@
 
 ## 设计要点 / design
 
-- **运行时只加载一个 OCR 后端**（由 `configs/config.yaml` 的 `backend` 选定）。切换模型 = 改一行。
-- **多后端按 pyproject extras 隔离安装** → 回避 transformers 版本互斥；同一环境只装一个后端的依赖。
-- 统一数据契约 `OCRResult`；后端只负责"单页图 → PageResult"，分页/ROI 截图/导出由 engine 统一处理。
+- **用户只管上传、拿结果**：文件处理、分页、预处理、推理、质检、回退、导出 —— 全在服务端完成。
+- **质量级联**：轻量 CV 类 OCR 打底（快），**只对质量不足的那一页**回退高精度 VLM（准但慢）。
+- **两级并行**：单节点 `workers`(文件级) + `batch_size`(页级真批)；多节点 coordinator 分派数据并行。
+- **一个 config 定所有**：模型选型 / 质检 / 回退 / 并行度 / 节点拓扑 / 产物格式，全在 `configs/config.yaml`。
+- 统一数据契约 `OCRResult`；后端只负责"单页图 → PageResult"，分页/质检/ROI 截图/导出由上层统一处理。
+- 产物：**Markdown + HTML + JSON**（+ ROI 截图），批量另出 `summary.json` + `index.html` 汇总页。
+
+```
+上传(单文件/文件夹)
+   └─ BatchRunner  ── 车道调度 ─┬─ 本地 ×workers ─┐
+                               └─ 远端节点 ×N ───┤
+                                                 ▼
+                    CascadeRunner: CV后端(批) → 逐页质检 → poor 的页 → VLM 回退 → 取优
+                                                 ▼
+                          exporter: result.{md,html,json} + roi/ + 批量 index.html
+```
 
 ## 后端矩阵 / backends
 
-| backend | 模型 | 安装 extra | 环境要点 |
-|---|---|---|---|
-| `mineru` (默认) | MinerU2.5 | 见下「MinerU 安装」 | tf4.x；vlm-engine 最快 |
-| `paddleocr_vl` | PaddleOCR-VL | `[paddleocr-vl]` | tf4.55–4.57，可与 mineru 共存 |
-| `glmocr` | GLM-OCR | `[glmocr]` | **tf≥5**，与上面两者互斥 |
-| `api` | OCR/Omni/VLM API | `[api]` | OpenAI-compatible，无需本地权重 |
-| `dummy` | — | 无 | 零依赖，离线自测流水线 |
+| backend | 类型 | 模型 | 安装 extra | 环境要点 |
+|---|---|---|---|---|
+| **`ppocr` (最快 CV 主后端)** | **CV** | PP-OCRv6 (det+rec ONNX) | `[ppocr]` | **OpenVINO 直跑 ONNX，不装 paddlepaddle** → 无 torch 依赖冲突；Intel iGPU/NPU 可用；实测 **~1.5s/页** |
+| `mineru` (默认主后端) | **CV**(pipeline) / VLM(vlm-engine) | MinerU2.5 | 见下「MinerU 安装」 | tf4.x；`pipeline` = CV 路线（~29s/页），但**有表格结构与 ROI 截图** |
+| `paddleocr_vl` (默认回退) | VLM | PaddleOCR-VL | `[paddleocr-vl]` | tf4.55–4.57，可与 mineru 共存 |
+| `glmocr` | VLM | GLM-OCR | `[glmocr]` | **tf≥5**，与上面两者互斥 |
+| `api` | VLM(远端) | OCR/Omni/VLM API | `[api]` | OpenAI-compatible，无需本地权重 |
+| `dummy` | — | — | 无 | 零依赖，离线自测流水线 |
+
+> **`ppocr` vs `mineru` 怎么选**：要**速度**选 `ppocr`（快 ~19×）；要**表格 HTML 结构 + 表格/公式/插图
+> 的 ROI 截图**选 `mineru`——PP-OCRv6 是纯文本检测+识别，不做视觉区域分类，`rois` 为空、
+> 表格只会被拆成一行行文字。K12 逐题截图那类需求要 `mineru`。
+
+### PP-OCRv6 安装（OpenVINO 路线）
+
+官方把 PP-OCRv6 的 **ONNX 权重单独发在 HF**，而 OpenVINO 能直接 `read_model()` 读 ONNX ——
+所以这条路**完全不需要 paddlepaddle**，也就没有它和 torch 的依赖冲突；顺带能用 Intel iGPU/NPU。
+
+```bash
+pip install -e ".[ppocr]"                                   # openvino + opencv + pyclipper + shapely
+python scripts/download_models.py ppocr --tier medium        # det+rec 两个 ONNX（需代理 ON）
+# tier: medium(准) | small | tiny(最快最小)
+```
+权重默认落 `../ocr_verify/models/ppocrv6/`，可用 config `ppocr.model_dir` 覆盖。
+预处理/后处理常量（DB 阈值、归一化、CTC 字典）全部从权重自带的 `inference.yml` 读，与官方实现对齐。
 
 > 一键装：`pip install -e ".[all]" --no-build-isolation`（含除 glmocr 外的全部）；`glmocr` 因 tf 版本互斥单独装。torch(+XPU) 按平台单独装（见「安装环境」）。
 
@@ -92,20 +123,93 @@ python scripts/download_models.py glmocr --source modelscope
 ## 快速开始 / quick start
 
 ```python
-from agentic_ocr import OCRModule, OCRRequest
+from agentic_ocr import OCRModule, OCRRequest, BatchRequest
 mod = OCRModule()                       # 读 configs/config.yaml 选后端
-res = mod.process("paper.pdf")          # 或 OCRRequest(path=..., pages=[1,2], data_type=...)
-print(res.markdown)                     # 产物路径见 res.meta["files"]
+
+res = mod.process("paper.pdf")          # 单文件：产物路径见 res.meta["files"]
+print(res.markdown, res.quality)        # quality = 该文档最差一页的质检结论
+
+bat = mod.process_batch(BatchRequest(dir="./papers"))   # 文件夹批量（并行 + 汇总页）
+print(bat.done, bat.failed, bat.files["index"])
 ```
 
 命令行 / CLI · 服务 / server · 界面 / GUI：
 
 ```bash
-agentic-ocr input.pdf --backend dummy --out ./outputs   # 单次识别（需求 12 cmd 启动）
+agentic-ocr input.pdf --out ./outputs                    # 单文件
+agentic-ocr --dir ./papers --workers 4 --batch-size 4     # 文件夹批量（并行）
+agentic-ocr --dir ./papers --no-vlm-fallback --judge none # 关掉质检与回退（纯 CV，最快）
 agentic-ocr --list-backends
-python -m agentic_ocr.server --backend mineru --port 8000  # HTTP 服务：POST /ocr, /ocr/upload
-python -m agentic_ocr.gui    --backend mineru              # NiceGUI 轻量界面（需求 11）
+python -m agentic_ocr.server --backend mineru --port 8000  # HTTP 服务
+python -m agentic_ocr.gui    --backend mineru              # NiceGUI（上传可多选=批量）
 ```
+
+## 批量与并行 / batch & parallelism
+
+**两级并行**，按瓶颈选：
+
+| 旋钮 | 作用 | 什么时候有用 |
+|---|---|---|
+| `parallel.workers` | 文件级车道数 | PDF 栅格化 / 质检 / ROI 裁剪 / 导出 / **跨节点转发** |
+| `parallel.batch_size` | 页级批（后端一次吃多页） | **单卡真正的吞吐**来源；MinerU 的 `do_parse` 原生吃 list |
+| `cluster.nodes` | 多节点数据并行 | 单机跑不完时横向扩 |
+
+> ⚠️ **别指望 `workers>1` 让单卡推理变快**：同一后端实例在 GPU 上是加锁串行的（模型不是线程安全的）。
+> 单卡提吞吐靠 `batch_size`，跨机提吞吐靠 `cluster`。这里不做过度承诺。
+
+HTTP 批量接口（大文件夹必须异步，否则必撞超时）：
+
+```bash
+POST   /ocr/batch                  # multipart 多文件 或 form 字段 dir=<服务端目录> -> {job_id}
+POST   /ocr/batch?wait=true        # 小批量：同步跑完再返回
+GET    /ocr/jobs/{id}              # 进度 + 结果
+GET    /ocr/jobs/{id}/download     # 全部产物打包 zip
+DELETE /ocr/jobs/{id}              # 取消 + 清理
+GET    /cluster/health             # 各 worker 节点存活情况
+```
+
+## 质量级联 / quality cascade
+
+CV 后端打底 → **逐页**质检 → 只有判 `poor` 的页交给高精度 VLM 重跑 → 与 CV 结果**比分取优**。
+
+```yaml
+quality:      { enabled: true, judge: heuristic, threshold: 70 }
+vlm_fallback: { enabled: true, backend: paddleocr_vl, lazy: true, max_pages_ratio: 0.5 }
+```
+
+- `judge: heuristic`（**默认**）= 纯规则，毫秒级零显存：空白 / 相对页面面积过稀疏 / 真乱码 /
+  **Unicode 部首块字符**（切分错误铁证）/ **数字被认成形近字母**(`l8`,`=O`) /
+  **中文行里的拉丁串乱入** / 退化重复 / 后端置信度。判之前先剥掉 LaTeX、HTML 表格、图片链接、URL，
+  所以 MinerU 产物里的 `\frac`、`<td rowspan=1>`、`![](images/…jpg)` 不会被误伤。
+- `judge: llm` 为**可选**。⚠️ 实测（Intel GPU，2026-08）：**Qwen3-0.6B-int4 与 Qwen2.5-1.5B 对乱码
+  没有判别力**（一律给 90–95 分）；要到 **Qwen3-4B-int8** 才真正可用（干净 100/95、乱码 65/80/20，
+  且能指出具体错处）。但 4B 的体量与耗时抵消了走轻量 CV 路线的意义 —— 质量真不够时本来就有 VLM
+  兜底，所以默认不开。开启时 LLM 分**只能拉低**规则分，盖不住规则已发现的问题。
+- `max_pages_ratio` 防止"整份都很差"时把慢路径跑满；`lazy: true` 让 VLM 只在首次触发时才载权重。
+
+## 多节点部署 / multi-node
+
+worker 就是**没改过的本模块 server**；扩容 = 多起一个进程/机器，把地址填进协调者的 `cluster.nodes`。
+
+```yaml
+# 协调者节点 / coordinator
+cluster:
+  role: coordinator
+  nodes: ["http://10.239.153.101:8000", "http://10.239.153.102:8000"]
+  include_self: true        # 协调者自己也干活
+```
+
+```bash
+# worker（每台）：就是普通 server
+python scripts/serve.py --port 8000
+# 用户：只跟协调者一个地址打交道，产物也在协调者本地统一导出
+python scripts/client.py --url http://<coordinator>:8000 --dir ./papers
+python scripts/client.py --url http://<coordinator>:8000 --cluster    # 看各节点存活
+```
+
+- 探活失败的节点**自动剔除**并 log；单文件在某节点失败会**改投其它存活节点**重试一次。
+- `nodes` 为空或全部不可达 → 自动退化为纯本地处理，**不报错**。
+- 内网 IP 强制绕代理（`NodeClient` 与 `client.py` 都用空 ProxyHandler）——这是本项目踩过最贵的坑。
 
 下载权重 / download（需求 10，默认 HF，可切 ModelScope）：
 
@@ -143,14 +247,23 @@ python scripts\serve.py --backend mineru --port 8000
 **② 客户端（本机或其他节点）** — 本机用 `127.0.0.1`，跨节点用服务端的 IP：
 
 ```bash
-# Linux (bash)
+# 单文件（同步）
 python scripts/client.py --url http://127.0.0.1:8000    --file /path/page.png
 python scripts/client.py --url http://10.239.1.23:8000  --file /path/doc.pdf --out result.json
+
+# 文件夹批量：把本地目录里的文件全部上传，异步 job + 轮询进度 + 下载产物 zip
+python scripts/client.py --url http://127.0.0.1:8000 --dir ./samples/img --download out.zip
+
+# 文件夹在**服务端**本机（不上传，服务端自己读；大批量推荐）
+python scripts/client.py --url http://127.0.0.1:8000 --server-dir /data/papers
+
+# 集群各节点存活情况
+python scripts/client.py --url http://127.0.0.1:8000 --cluster
 ```
 ```bat
 :: Windows (cmd)
 python scripts\client.py --url http://127.0.0.1:8000   --file C:/path/page.png
-python scripts\client.py --url http://10.239.1.23:8000 --file C:/path/doc.pdf --out result.json
+python scripts\client.py --url http://10.239.1.23:8000 --dir C:/path/imgs --download out.zip
 ```
 
 **③ curl / 浏览器直测（Windows 10+ 与 Linux 都自带 curl）**
@@ -167,25 +280,56 @@ curl -s -X POST http://127.0.0.1:8000/ocr/upload -F "file=@/path/page.png"   # W
 - 代理：`client.py` 已强制不走代理；若用 `curl` 手测内网 IP，加 `--noproxy '*'` 或设 `NO_PROXY`。
 - 超时：mineru **首个**请求要加载模型（几分钟），`client.py` 默认 `--timeout 1800`。
 
-## 状态 / status（M0–M4 完成并在真实扫描页验证）
+## 状态 / status（M0–M5 完成并在真实扫描页验证）
 
-| 后端 | 验证 | 每页耗时(page_001, XPU) | 产出 |
+**后端实测（真实扫描页，Intel XPU）**
+
+| 后端 | 验证 | 每页耗时 | 产出 |
 |---|---|---|---|
-| mineru（默认） | ✅ 真实页 | ~194s (vlm-engine) | blocks(全类型)+ROI(表格/公式/图/插图)+原生 md |
-| paddleocr_vl | ✅ 真实页 | ~121s (2 次生成) | Spotting 行框 blocks + md（rois 空） |
-| glmocr | ✅ 真实页(test_py312) | ~85s | md（无坐标） |
-| api | ✅ mock | 取决于服务 | md（无几何） |
-| dummy | ✅ 离线 | <0.1s | 流水线自测 |
+| **`ppocr` PP-OCRv6 + OpenVINO(GPU)** | ✅ 真实页 | **~1.5s/页**（首页 ~9.8s 含形状预热；加载 1.8s） | 行级 text blocks(bbox+置信度) + md，**无表格结构/无 ROI** |
+| `mineru` **pipeline**（默认主后端，CV） | ✅ 真实页 | **~29s/页**（6 页批量 176.6s，含模型加载） | blocks(全类型)+ROI(表格/公式/图/插图)+原生 md |
+| `mineru` vlm-engine | ✅ 真实页 | ~194s | 同上，更准更慢 |
+| `paddleocr_vl`（默认回退，VLM） | ✅ 真实页 | ~121s | Spotting 行框 blocks + md（rois 空） |
+| `glmocr` | ✅ 真实页(test_py312) | ~85s | md（无坐标） |
+| `api` | ✅ mock | 取决于服务 | md（无几何） |
+| `dummy` | ✅ 离线 | <0.1s | 流水线自测 |
 
-- 库调用 / CLI / FastAPI 服务 / NiceGUI 四条路径均跑通；离线套件 **19 passed / 3 skipped**（重 E2E 守卫，opt-in）。
-- 后续 M5：手写/印刷区分 · OpenVINO-NPU · MCP 封装 · 部署打包（Docker / exe / wheel）。
+**质量级联实测**（`samples/scan_document_01` 前 6 页，`judge: heuristic`）
+
+| 页 | 分数 | 说明 |
+|---|---|---|
+| 001/002/004/005 | good(100) | 正常抽取，1400–1900 字中文 |
+| 003 | good(100) | 含 LaTeX 公式与 HTML 表格（曾被误判 78，已修：判前剥标记） |
+| **006** | **poor(46)** | **真阳性** —— 该页是扫描背面的透印鬼影，人眼都读不出；MinerU 只抽到 `##`。VLM 回退跑了但同样读不出，级联正确保留 CV 结果并标记该页需人工核对 |
+
+- 库调用 / CLI / FastAPI 服务 / NiceGUI 四条路径均跑通；离线套件 **117 passed / 7 skipped**（重 E2E 守卫，opt-in）。
+- 后续：手写/印刷区分 · OpenVINO-NPU 实测 · MCP 封装 · 部署打包（Docker / exe / wheel）。
 
 ## 测试 / test
 
 ```bash
-# 离线套件（零网络/模型）/ offline suite
+# 离线套件（零网络/零模型，~5s）/ offline suite
 C:/Users/test/miniforge3/envs/ov_env_py312/python.exe -m pytest tests/ -q
-# opt-in 重 E2E / heavy E2E
+
+# 真实数据 E2E（需模型；数据取自 ../K-12-edu-multiagent-app/samples）
+MINERU_DEVICE_MODE=xpu RUN_BATCH_E2E=1  <py> -m pytest tests/test_e2e_real.py -m live -v -s
+MINERU_DEVICE_MODE=xpu RUN_CASCADE_E2E=1 <py> -m pytest tests/test_e2e_real.py -m live -k cascade -s
+
+# 单后端重 E2E / per-backend heavy E2E
 RUN_MINERU_E2E=1 MINERU_DEVICE_MODE=xpu <py> -m pytest tests/test_mineru_backend.py -q -s
 RUN_PADDLE_E2E=1 <py> -m pytest tests/test_m3_backends.py::test_paddleocr_vl_e2e -q -s
+RUN_JUDGE_LIVE=1 <py> -m pytest tests/test_quality.py -m live -s     # 可选的 LLM 判官
 ```
+
+测试文件与职责：
+
+| 文件 | 覆盖 |
+|---|---|
+| `test_core.py` / `test_server.py` | 契约、dummy 流水线、单文件端点 |
+| `test_quality.py` | 规则打分各信号 + 误伤防护 + LLM 输出解析 + 降级路径 |
+| `test_cascade.py` | CV→质检→VLM 回退的编排语义（接管/上限/出错不中断/取优） |
+| `test_batch.py` | 输入展开、并行批量、坏文件隔离、**PDF 并发崩溃回归**、多节点分派/剔除/重投/退化 |
+| `test_jobs_api.py` | `/ocr/batch` 同步与异步、job 轮询、zip 下载、删除、集群健康 |
+| `test_export_html.py` | md/html/json 三件产物 + 批量汇总页 |
+| `test_compat_k12.py` | **下游契约护栏**：`/ocr/upload` 响应形状不许变（K12 依赖） |
+| `test_e2e_real.py` | 真实/合成数据端到端（默认 skip） |

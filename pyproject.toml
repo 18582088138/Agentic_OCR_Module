@@ -18,6 +18,7 @@ dependencies = [
     "pyyaml>=6",
     "pillow>=9",
     "pypdfium2>=4",
+    "markdown>=3.4",       # md -> html 导出（缺失时降级为 <pre>，不会失败）
 ]
 
 # 各 OCR 后端的依赖按 extra 隔离安装 —— 运行时只装/加载一个后端，
@@ -44,6 +45,12 @@ mineru = ["mineru @ git+https://github.com/18582088138/MinerU-intel-xpu.git"]
 glmocr = ["transformers>=5.0", "accelerate>=0.30", "sentencepiece"]
 # PaddleOCR-VL：transformers 4.55–4.57，可与 mineru 共存。torch/torchvision 用 requirements-*.txt 先装。
 paddleocr-vl = ["transformers>=4.55,<5.0", "accelerate>=0.30", "einops", "sentencepiece"]
+# PP-OCRv6（轻量 CV 类 OCR）——**OpenVINO 直跑官方 ONNX，不装 paddlepaddle**，
+# 于是没有与 torch 系的依赖冲突，Intel iGPU/NPU 都能用。权重用 scripts/download_models.py 拉。
+ppocr = ["openvino>=2024.0", "opencv-python>=4.8", "pyclipper>=1.3", "shapely>=2.0"]
+# 可选的 LLM 质检判官（judge: llm）。默认判官是纯规则，不需要这个 extra。
+# ⚠️ 实测 0.6B/1.5B 判官对乱码无判别力，要 ~4B 才可用，见 README「质量级联」。
+quality-llm = ["openvino-genai>=2025.0"]
 # 开发 / dev（测试 + benchmark 的可选内存统计）
 dev = ["pytest>=8", "psutil>=5.9", "httpx>=0.27"]
 # 一键装全部（除 glmocr）：mineru + paddleocr_vl（tf4.x 兼容）+ 服务/界面/API/下载/开发。
