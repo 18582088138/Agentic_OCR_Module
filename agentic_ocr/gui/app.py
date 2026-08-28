@@ -1,12 +1,14 @@
 """NiceGUI 界面 / NiceGUI app —— 上传图片或 PDF -> 跑当前后端 -> 展示 Markdown + ROI 缩略图。
 
-带进度反馈：进度条 + 加载动画 + 分步日志（读取→加载模型→逐页识别→导出）。
+支持**多文件一次上传**：多于一个文件时走批量流水线（并行 + 汇总表），单文件仍走原来的
+单文件视图（Markdown + ROI 缩略图）。
+
+带进度反馈：进度条 + 加载动画 + 分步日志（读取→加载模型→逐页识别→质检→回退→导出）。
 OCR 在后台线程跑（不阻塞事件循环），用 ui.timer 轮询共享状态安全刷新 UI。
 后端由 config 选定（GUI 不做运行时切换，与整体设计一致）。
 """
 from __future__ import annotations
 
-import base64
 import tempfile
 import threading
 import time
@@ -53,31 +55,138 @@ def create_gui(config: Config | str | None = None):
         roi_title = ui.label("").classes("text-sm font-semibold")
         roi_row = ui.row().classes("flex-wrap gap-2")
 
+        batch_table = ui.column().classes("w-full")
+
         _STAGE_MSG = {
             "load": "加载模型中（首次较慢）… / loading model…",
-            "export": "导出 Markdown / JSON / ROI… / exporting…",
+            "export": "导出 Markdown / HTML / JSON / ROI… / exporting…",
         }
 
-        async def handle_upload(e):  # noqa: ANN001
-            data = await e.file.read()                 # NiceGUI 3.x: e.file.read() 是 async
-            name = e.file.name or "upload"
+        # ---------------------------------------------------------- 多文件批量
+        # 多于 1 个文件 -> 批量流水线；共享同一后端实例，产物落 <output>/gui_batch/。
+        pending: dict = {"files": [], "timer": None}
 
-            # 重置 UI / reset
+        def _run_batch(paths: list[str]) -> None:
+            """把已落盘的多个文件交给批量执行器，表格展示每文件质量/耗时/节点。"""
+            from ..core.types import BatchRequest
+
             spinner.visible = True
             progress.visible = True
             progress.value = 0
-            log.clear()
-            md_view.content = ""
-            roi_row.clear()
-            roi_title.text = ""
-            log.push(f"读取文件 / read: {name} ({len(data)} bytes)")
+            log.push(f"批量模式 / batch mode: {len(paths)} 个文件")
+            st: dict = {"done": 0, "total": len(paths), "last": "",
+                        "result": None, "error": None, "finished": False,
+                        "t0": time.perf_counter()}
 
-            if name.lower().endswith(".pdf"):
-                tmp = Path(tempfile.gettempdir()) / f"aocr_gui_{name}"
-                tmp.write_bytes(data)
-                req = OCRRequest(path=str(tmp), filename=name)
+            def on_progress(done: int, total: int, last: str) -> None:
+                st["done"], st["total"], st["last"] = done, total, last
+
+            def work() -> None:
+                try:
+                    req = BatchRequest(paths=paths)
+                    st["result"] = get_module().process_batch(
+                        req, out_dir=str(Path(cfg.output_dir) / "gui"),
+                        on_progress=on_progress)
+                except Exception as ex:  # noqa: BLE001
+                    st["error"] = ex
+                finally:
+                    st["finished"] = True
+
+            threading.Thread(target=work, daemon=True).start()
+
+            def tick() -> None:
+                el = time.perf_counter() - st["t0"]
+                if st["total"]:
+                    progress.value = st["done"] / st["total"]
+                status.text = (f"批量运行中 / running {el:.0f}s · "
+                               f"{st['done']}/{st['total']} · {st['last']}")
+                if not st["finished"]:
+                    return
+                timer.active = False
+                spinner.visible = False
+                if st["error"] is not None:
+                    status.text = f"失败 / error: {type(st['error']).__name__}: {st['error']}"
+                    log.push(str(st["error"]))
+                    return
+                res = st["result"]
+                progress.value = 1.0
+                status.text = (f"完成 / done · {res.done} ok / {res.failed} failed / "
+                               f"{res.total} total · {res.elapsed_s}s")
+                _render_batch(res)
+
+            timer = ui.timer(0.2, tick)
+
+        def _render_batch(res) -> None:
+            """批量结果表 —— 每文件：状态 / 质量 / 回退页数 / 页数 / 耗时 / 节点。"""
+            batch_table.clear()
+            with batch_table:
+                ui.label(f"批量结果 / batch results ({res.total})") \
+                    .classes("text-sm font-semibold")
+                rows = []
+                for r in res.results:
+                    q = r.result.quality if r.result else None
+                    fb = (r.result.meta.get("fallback_pages") if r.result else None) or []
+                    rows.append({
+                        "file": r.source,
+                        "status": r.error or r.status,
+                        "quality": f"{q.verdict.value}({q.score})" if q else "-",
+                        "fallback": len(fb),
+                        "pages": len(r.result.pages) if r.result else 0,
+                        "elapsed": f"{r.elapsed_s:.1f}s",
+                        "node": r.node,
+                    })
+                ui.table(columns=[
+                    {"name": k, "label": lbl, "field": k, "align": "left"}
+                    for k, lbl in [("file", "文件 / file"), ("status", "状态 / status"),
+                                   ("quality", "质量 / quality"),
+                                   ("fallback", "回退页 / fallback"),
+                                   ("pages", "页 / pages"),
+                                   ("elapsed", "耗时 / elapsed"), ("node", "节点 / node")]
+                ], rows=rows).classes("w-full")
+                for k, v in (res.files or {}).items():
+                    ui.label(f"{k}: {v}").classes("text-xs font-mono text-gray-500")
+
+        async def handle_upload(e):  # noqa: ANN001
+            """每个文件触发一次；先落盘暂存，防抖后再决定走单文件还是批量。
+
+            NiceGUI 的多选上传是**逐个文件**回调的，所以这里不能立刻开跑 —— 等 0.8s
+            没有新文件到达，才知道用户到底传了几个。
+            """
+            data = await e.file.read()                 # NiceGUI 3.x: e.file.read() 是 async
+            name = e.file.name or "upload"
+            staged = Path(tempfile.gettempdir()) / f"aocr_gui_{name}"
+            staged.write_bytes(data)
+            pending["files"].append(str(staged))
+
+            if not pending["files"][:-1]:              # 本轮第一个文件 -> 重置 UI
+                log.clear()
+                md_view.content = ""
+                roi_row.clear()
+                roi_title.text = ""
+                batch_table.clear()
+            log.push(f"读取文件 / read: {name} ({len(data)} bytes)")
+            status.text = f"已接收 {len(pending['files'])} 个文件… / received"
+
+            if pending["timer"] is not None:
+                pending["timer"].active = False
+            pending["timer"] = ui.timer(0.8, _dispatch, once=True)
+
+        def _dispatch() -> None:
+            """防抖结束：1 个文件走单文件视图，多个走批量流水线。"""
+            files, pending["files"], pending["timer"] = pending["files"], [], None
+            if not files:
+                return
+            if len(files) == 1:
+                _run_single(files[0])
             else:
-                req = OCRRequest(image_b64=base64.b64encode(data).decode(), filename=name)
+                _run_batch(files)
+
+        def _run_single(path: str) -> None:
+            name = Path(path).name.replace("aocr_gui_", "", 1)
+            spinner.visible = True
+            progress.visible = True
+            progress.value = 0
+            req = OCRRequest(path=path, filename=name)
 
             # 共享状态（worker 线程写，timer 主线程读）/ shared progress state
             # ts[stage] = 该阶段边界的精确时间戳（在回调里 stamp，非轮询，避免 0.2s 误差）
@@ -158,9 +267,19 @@ def create_gui(config: Config | str | None = None):
                     progress.value = 1.0
                     ld = st["ts"].get("infer", 0) - st["ts"].get("load", 0)
                     inf = st["ts"].get("export", 0) - st["ts"].get("infer", 0)
+                    q = res.quality
+                    qtxt = (f" · 质量 {q.verdict.value}({q.score})" if q else "")
                     status.text = (f"完成 / done · {len(res.pages)} 页 · 总 {res.elapsed_s}s "
-                                   f"(加载 {ld:.1f}s / 推理 {inf:.1f}s) · device={res.device}")
+                                   f"(加载 {ld:.1f}s / 推理 {inf:.1f}s) · device={res.device}"
+                                   + qtxt)
                     log.push(f"完成 / done — 加载 {ld:.1f}s, 推理 {inf:.1f}s")
+                    if q and q.issues:
+                        log.push("质检 / quality: " + "; ".join(q.issues[:3]))
+                    fb = res.meta.get("fallback_pages") or []
+                    if fb:
+                        log.push(f"VLM 回退页 / fallback pages: {fb}")
+                    for k, v in (res.meta.get("files") or {}).items():
+                        log.push(f"{k}: {v}")
                     md_view.content = res.markdown or "*(无文本 / no text)*"
                     rois = [r for p in res.pages for r in p.rois if r.image_path]
                     if rois:
@@ -173,9 +292,9 @@ def create_gui(config: Config | str | None = None):
 
             timer = ui.timer(0.2, tick)
 
-        ui.upload(on_upload=handle_upload, auto_upload=True,
-                  label="上传图片/PDF / upload").classes("w-full") \
-            .props("accept='image/*,.pdf'")
+        ui.upload(on_upload=handle_upload, auto_upload=True, multiple=True,
+                  label="上传图片/PDF（可多选 = 批量）/ upload (multi-select = batch)") \
+            .classes("w-full").props("accept='image/*,.pdf' multiple")
 
     return ui
 
