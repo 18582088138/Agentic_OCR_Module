@@ -89,6 +89,25 @@ class ROI(BaseModel):
     order: Optional[int] = None
 
 
+class Verdict(str, Enum):
+    """质检结论 / quality verdict."""
+    good = "good"                        # 可直接使用 / usable as-is
+    poor = "poor"                        # 质量不足，建议回退高精度后端 / trigger VLM fallback
+
+
+class QualityReport(BaseModel):
+    """OCR 输出质量评估 / quality assessment of an OCR page.
+
+    由轻量 LLM（或纯规则）从**信息完整性 / 错别字 / 语义通顺**三个维度打分。
+    Scored on information completeness, typos and semantic coherence.
+    """
+    score: int = 100                     # 0-100，越高越好 / higher is better
+    verdict: Verdict = Verdict.good
+    issues: list[str] = Field(default_factory=list)   # 命中的问题点 / detected problems
+    judge: str = "none"                  # heuristic | llm | none —— 谁给的分
+    elapsed_s: float = 0.0
+
+
 class PageResult(BaseModel):
     """单页 OCR 结果 / per-page result."""
     index: int                           # 0 起页序 / 0-based page index
@@ -97,6 +116,9 @@ class PageResult(BaseModel):
     markdown: str = ""
     blocks: list[Block] = Field(default_factory=list)
     rois: list[ROI] = Field(default_factory=list)
+    # --- 以下为质量级联新增（**仅追加**，下游按缺省容忍）/ cascade additions ---
+    quality: Optional[QualityReport] = None
+    backend_used: Optional[str] = None   # 该页最终由哪个后端产出 / backend that produced this page
 
 
 class OCRResult(BaseModel):
@@ -108,6 +130,7 @@ class OCRResult(BaseModel):
     markdown: str = ""                   # 全文 markdown（各页拼接）
     pages: list[PageResult] = Field(default_factory=list)
     elapsed_s: float = 0.0
+    quality: Optional[QualityReport] = None   # 全文汇总（取各页最低分）/ worst page score
     meta: dict[str, Any] = Field(default_factory=dict)
 
 
@@ -120,3 +143,56 @@ class OCRRequest(BaseModel):
     pages: Optional[list[int]] = None          # PDF 页选择（1 起），None=全部
     save_roi: bool = True
     options: dict[str, Any] = Field(default_factory=dict)  # 后端特定参数透传
+
+
+# --------------------------------------------------------------------------------------
+# 批量 / batch —— 文件夹或多文件一次提交，服务端并行处理（单节点 multi-batch + 多节点 DP）
+# --------------------------------------------------------------------------------------
+
+class JobStatus(str, Enum):
+    """批量任务状态 / batch job status."""
+    pending = "pending"
+    running = "running"
+    done = "done"
+    failed = "failed"
+    cancelled = "cancelled"
+
+
+class BatchRequest(BaseModel):
+    """一次批量 OCR 请求 / a batch OCR request.
+
+    `dir` 与 `paths` 二选一：`dir`=服务端可见的目录（递归收集图片/PDF），
+    `paths`=显式文件列表（服务端路径；HTTP 多文件上传时由服务端落临时目录后填充）。
+    """
+    dir: Optional[str] = None
+    paths: list[str] = Field(default_factory=list)
+    recursive: bool = True
+    data_type: DataType = DataType.unknown
+    save_roi: bool = True
+    workers: Optional[int] = None              # 覆盖 config.parallel.workers
+    batch_size: Optional[int] = None           # 覆盖 config.parallel.batch_size
+    options: dict[str, Any] = Field(default_factory=dict)
+
+
+class FileResult(BaseModel):
+    """批量中单个文件的结果 / per-file result inside a batch."""
+    source: str                                # 文件名 / file name
+    status: str = "ok"                         # ok | error
+    error: Optional[str] = None
+    node: str = "local"                        # 由哪个节点处理 / which node handled it
+    elapsed_s: float = 0.0
+    result: Optional[OCRResult] = None
+    files: dict[str, str] = Field(default_factory=dict)   # 产物路径 / output artifacts
+
+
+class BatchResult(BaseModel):
+    """一次批量任务的汇总 / batch job summary."""
+    job_id: str = ""
+    status: JobStatus = JobStatus.pending
+    total: int = 0
+    done: int = 0
+    failed: int = 0
+    elapsed_s: float = 0.0
+    results: list[FileResult] = Field(default_factory=list)
+    files: dict[str, str] = Field(default_factory=dict)   # summary.json / index.html
+    meta: dict[str, Any] = Field(default_factory=dict)
