@@ -58,14 +58,17 @@ _ROI_MAP = {
 @register_backend("mineru")
 class MineruBackend(OCRBackend):
     name = "mineru"
+    # do_parse 天然吃 list（pdf_file_names / pdf_bytes_list）-> 真批推理。
+    supports_batch = True
 
     def load(self) -> None:
         # 设备：config 优先，其次 env，最后自动探测 / device resolution
         # strip：env/config 可能带尾随空格 -> torch `Invalid device string: 'xpu '`
         mode = (os.environ.get("MINERU_DEVICE_MODE") or pick_device(self.config.device)).strip()
         os.environ["MINERU_DEVICE_MODE"] = mode          # 写回干净值，供 mineru 内部读取
+        # 默认 pipeline（轻量 CV 类，作为级联的主后端）；vlm-engine 更准但慢，按需在 config 切。
         os.environ.setdefault(
-            "MINERU_BACKEND", self.options.get("mineru_backend", "vlm-engine"))
+            "MINERU_BACKEND", self.options.get("mineru_backend", "pipeline"))
         os.environ.setdefault(
             "MINERU_MODEL_SOURCE", self.options.get("model_source", "huggingface"))
         self.device = mode
@@ -77,18 +80,29 @@ class MineruBackend(OCRBackend):
         self._read_fn = read_fn
 
     def infer_image(self, image, page_index: int = 0) -> PageResult:
+        return self.infer_batch([(page_index, image)])[0]
+
+    def infer_batch(self, pages) -> list[PageResult]:
+        """真批推理：一次 do_parse 处理多页 —— 摊薄每次调用的固定开销。
+
+        Real batching: `do_parse` accepts parallel lists, so N pages cost one call.
+        """
+        if not pages:
+            return []
         with tempfile.TemporaryDirectory(prefix="aocr_mineru_") as td:
             work = Path(td)
-            img_path = work / f"page_{page_index:04d}.png"
-            image.save(img_path)
-            name = img_path.stem
+            names, bytes_list = [], []
+            for idx, image in pages:
+                img_path = work / f"page_{idx:04d}.png"
+                image.save(img_path)
+                names.append(img_path.stem)
+                bytes_list.append(self._read_fn(str(img_path)))   # 图片 -> 单页 PDF 字节
 
-            pdf_bytes = self._read_fn(str(img_path))       # 图片 -> 单页 PDF 字节
             self._do_parse(
                 output_dir=str(work / "out"),
-                pdf_file_names=[name],
-                pdf_bytes_list=[pdf_bytes],
-                p_lang_list=[self._lang],
+                pdf_file_names=names,
+                pdf_bytes_list=bytes_list,
+                p_lang_list=[self._lang] * len(names),
                 backend=self._mineru_backend,
                 parse_method="auto",
                 f_draw_layout_bbox=False,
@@ -100,11 +114,13 @@ class MineruBackend(OCRBackend):
                 f_dump_orig_pdf=False,
             )
             out = work / "out"
-            middle = _load_one(out, name, "_middle.json")
-            md_hits = list((out / name).rglob(f"{name}.md"))
-            markdown = md_hits[0].read_text(encoding="utf-8") if md_hits else ""
-
-        return _to_page_result(middle, image.size, page_index, markdown)
+            results: list[PageResult] = []
+            for (idx, image), name in zip(pages, names):
+                middle = _load_one(out, name, "_middle.json")
+                md_hits = list((out / name).rglob(f"{name}.md"))
+                markdown = md_hits[0].read_text(encoding="utf-8") if md_hits else ""
+                results.append(_to_page_result(middle, image.size, idx, markdown))
+        return results
 
 
 def _load_one(work_dir: Path, name: str, suffix: str) -> dict:

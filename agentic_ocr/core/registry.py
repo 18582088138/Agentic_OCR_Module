@@ -15,6 +15,8 @@ _REGISTRY: dict[str, Callable[[Config], object]] = {}
 # 后端名 -> 实现模块（懒 import）。Backend name -> impl module.
 _MODULES = {
     "mineru": "agentic_ocr.backends.mineru_backend",
+    "ppocr": "agentic_ocr.backends.ppocr_backend",
+    "paddleocr": "agentic_ocr.backends.ppocr_backend",
     "glmocr": "agentic_ocr.backends.glmocr_backend",
     "paddleocr_vl": "agentic_ocr.backends.paddleocr_vl_backend",
     "paddleocr-vl": "agentic_ocr.backends.paddleocr_vl_backend",

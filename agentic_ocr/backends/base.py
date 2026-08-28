@@ -36,6 +36,23 @@ class OCRBackend(ABC):
     def infer_image(self, image: "Image", page_index: int = 0) -> "PageResult":
         """对单页 PIL 图做 OCR，返回 PageResult。OCR one page image."""
 
+    # 是否实现了**真**批推理（一次调用吃多页）。默认 False -> 上层按单页循环。
+    # Whether infer_batch() is a real batched call rather than a loop.
+    supports_batch: bool = False
+
+    def infer_batch(self, pages: list[tuple[int, "Image"]]) -> list["PageResult"]:
+        """一批页 [(page_index, img), ...] -> [PageResult, ...]（顺序与入参一致）。
+
+        默认实现就是逐页循环——对不支持真批的后端零行为差异。支持真批的后端（如 MinerU 的
+        ``do_parse`` 天然吃 list）应覆写本方法并把 ``supports_batch`` 置 True。
+        Default is a plain loop; batching backends override this.
+        """
+        return [self.infer_image(img, idx) for idx, img in pages]
+
+    def unload(self) -> None:
+        """释放权重与显存（可选实现）/ free weights and device memory (optional)."""
+        self._loaded = False
+
     def ensure_loaded(self) -> None:
         """首次使用前确保已加载。Load once, lazily."""
         if not self._loaded:
