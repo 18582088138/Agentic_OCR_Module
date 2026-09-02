@@ -1,4 +1,7 @@
-"""MinerU 后端 / MinerU backend —— 默认后端，最快（vlm-engine）。
+"""MinerU 后端 / MinerU backend —— **默认备用后端**（`fallback.backend`）。
+
+定位：比主后端 `ppocr` 慢一个量级（~29s/页 vs ~1.5s/页），但带版面分析、表格 HTML 结构与
+ROI 截图，所以用来接管质检判 poor 的页。每页都要表格/截图的场景可直接设为主后端。
 
 移植自 ocr_verify/MinerU/test_mineru_pipeline.py 的核心链路（do_parse -> middle.json ->
 blocks/bbox 缩放 -> 类型映射 -> ROI）。**不含**阅卷专用的题号切分——那属业务层。

@@ -1,7 +1,7 @@
 """PP-OCRv6 后端 / PP-OCRv6 backend —— **OpenVINO 直跑 ONNX**，不依赖 paddlepaddle。
 
-定位：与 MinerU pipeline 同属「CV 类主后端」，但更轻更快，作为级联的打底选项；
-质量不足的页由 `vlm_fallback` 接管。产出**行级 text blocks（像素 bbox + 置信度）+ 拼接 markdown**，
+定位：**默认主后端**。与 MinerU pipeline 同属 CV 类，但更轻更快，作为级联的打底；
+质量不足的页由 `fallback` 后端（默认 MinerU pipeline）接管。产出**行级 text blocks（像素 bbox + 置信度）+ 拼接 markdown**，
 不做视觉区域分类，故 `rois` 留空（与 PaddleOCR-VL 后端一致）。
 
 为什么走 OpenVINO 而不是 paddlepaddle：

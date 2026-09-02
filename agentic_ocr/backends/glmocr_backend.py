@@ -9,8 +9,6 @@ Ported from the verified pipeline. GLM-OCR yields clean full-page markdown but n
 """
 from __future__ import annotations
 
-from pathlib import Path
-
 from ..core.registry import register_backend
 from ..core.types import PageResult
 from ..utils.hardware import pick_device
