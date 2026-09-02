@@ -48,7 +48,8 @@ def test_process_accepts_path_string(tmp_path):
 
 def test_config_defaults_and_backend_options():
     c = Config()
-    assert c.backend == "mineru"
+    assert c.backend == "ppocr"          # 默认主后端：轻量 CV / lightweight CV primary
+    assert c.fallback.backend == "mineru"   # 默认备用：带版面/表格 / layout-aware backup
     assert c.device == "auto"
     assert c.backend_options() == {}
     c2 = Config(backend="api", api={"model": "x"})

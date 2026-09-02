@@ -1,22 +1,17 @@
-"""质检离线测试 / quality-gate offline tests —— 规则打分 + LLM 输出解析 + 降级路径。
+"""质检离线测试 / quality-gate offline tests —— 规则打分 + 误伤防护 + 门面行为。
 
-零模型、零网络（LLM 用假 pipeline 注入）。真实 Qwen3-0.6B 的用例见文件末尾，
-默认 skip，用 `RUN_JUDGE_LIVE=1 pytest tests/test_quality.py -m live` 打开。
+零模型、零网络、零 GPU：判官是纯规则，本文件跑完毫秒级。
 
 运行 / run:
     C:/Users/test/miniforge3/envs/ov_env_py312/python.exe -m pytest tests/test_quality.py -q
 """
 from __future__ import annotations
 
-import os
-
-import pytest
-
 from agentic_ocr.core.config import QualityConfig
 from agentic_ocr.core.types import PageResult, Verdict
 from agentic_ocr.quality import QualityJudge
 from agentic_ocr.quality import heuristic
-from agentic_ocr.quality.llm_judge import parse_verdict
+
 
 def _good_text(n: int = 20) -> str:
     """造一份「看起来正常」的中文试卷文本 / a healthy-looking OCR text.
@@ -184,119 +179,39 @@ def test_normal_chinese_with_few_boxes_not_flagged():
     assert not any("方框" in i for i in issues), issues
 
 
-# -------------------------------------------------------- LLM 输出解析（关键）
-@pytest.mark.parametrize("raw, score", [
-    ('{"score": 88, "issues": []}', 88),
-    ('```json\n{"score": 42, "issues": ["缺行"]}\n```', 42),
-    ('<think>\n琢磨一下…\n</think>\n\n{"score": 70, "issues": ["错别字"]}', 70),
-    ('<think>\n\n</think>\n\n```json\n{"score": 95, "issues": []}\n```', 95),
-    ('好的，结果是：{"score": 55, "issues": ["截断"]} 希望有帮助', 55),
-    ('{"score": "77", "issues": "单条问题"}', 77),          # 字符串分数 + 单条 issue
-])
-def test_parse_verdict_variants(raw, score):
-    got, issues = parse_verdict(raw)
-    assert got == score
-    assert isinstance(issues, list)
-
-
-def test_parse_verdict_clamps_out_of_range():
-    assert parse_verdict('{"score": 250}')[0] == 100
-    assert parse_verdict('{"score": -13}')[0] == 0
-
-
-@pytest.mark.parametrize("raw", ["", "完全不是 JSON", "{'score': 不是数字}", "{}"])
-def test_parse_verdict_rejects_garbage(raw):
-    with pytest.raises(ValueError):
-        parse_verdict(raw)
-
-
 # ------------------------------------------------------------------ 门面行为
-def test_judge_none_is_always_good():
-    j = QualityJudge(QualityConfig(judge="none"))
+def test_judge_disabled_is_always_good():
+    """关掉质检 = 关掉级联：任何输入都判 good，绝不触发回退。"""
+    j = QualityJudge(QualityConfig(enabled=False))
     rep = j.judge(_page(""))
     assert rep.verdict == Verdict.good and rep.judge == "none"
 
 
-def test_judge_disabled_is_always_good():
-    j = QualityJudge(QualityConfig(enabled=False, judge="llm"))
-    assert j.judge(_page("")).verdict == Verdict.good
-
-
-def test_judge_heuristic_marks_poor():
-    j = QualityJudge(QualityConfig(judge="heuristic", threshold=70))
+def test_judge_marks_poor_below_threshold():
+    j = QualityJudge(QualityConfig(threshold=70))
     rep = j.judge(_page("只有几个字"))
     assert rep.verdict == Verdict.poor and rep.judge == "heuristic"
 
 
-def test_judge_prefilter_skips_llm_on_obvious_cases(monkeypatch):
-    """明显好 / 明显烂的页不该花 LLM 的钱 / clear-cut pages must not call the LLM."""
-    calls = []
-
-    class _Boom:
-        def score(self, text):        # 被调到就说明预筛没生效
-            calls.append(text)
-            raise AssertionError("LLM 不该被调用 / LLM must not be called")
-
-    j = QualityJudge(QualityConfig(judge="llm", prefilter_high=90, prefilter_low=35))
-    monkeypatch.setattr(j, "_get_llm", lambda: _Boom())
-
-    assert j.judge(_page(GOOD)).judge == "heuristic"      # 明显好
-    assert j.judge(_page("")).judge == "heuristic"        # 明显烂
-    assert calls == []
+def test_judge_marks_good_above_threshold():
+    j = QualityJudge(QualityConfig(threshold=70))
+    rep = j.judge(_page(GOOD))
+    assert rep.verdict == Verdict.good and rep.score >= 70
 
 
-def test_judge_uses_llm_in_uncertain_band(monkeypatch):
-    class _Fake:
-        def score(self, text):
-            return 41, ["模型说：有错字"]
+def test_judge_never_raises_when_rules_explode(monkeypatch):
+    """规则层炸了也不能把异常抛给 OCR 主流程 —— 降级判 good 并记 issue。"""
+    def _boom(_page):
+        raise RuntimeError("rule bug")
 
-    j = QualityJudge(QualityConfig(judge="llm", threshold=70,
-                                   prefilter_high=101, prefilter_low=-1))
-    monkeypatch.setattr(j, "_get_llm", lambda: _Fake())
-    rep = j.judge(_page(GOOD[:600]))
-    assert rep.judge == "llm" and rep.score == 41
-    assert rep.verdict == Verdict.poor and "模型说：有错字" in rep.issues
-
-
-def test_llm_can_only_lower_the_score(monkeypatch):
-    """过于乐观的 LLM 不能盖住规则已经发现的问题（实测小模型就是这么乐观）。"""
-    class _Optimist:
-        def score(self, text):
-            return 95, []                       # 睁眼说瞎话
-
-    dirty = "姓名：张三  班⺖及：初二(3)⼄王  分⺊数：" * 3
-    j = QualityJudge(QualityConfig(judge="llm", threshold=70,
-                                   prefilter_high=101, prefilter_low=-1))
-    monkeypatch.setattr(j, "_get_llm", lambda: _Optimist())
-
-    rule_score, _ = heuristic.score_text(dirty, width=800, height=600)
-    rep = j.judge(_page(dirty, w=800, h=600))
-    assert rep.score == rule_score, "LLM 不该把规则分抬高 / LLM must not raise the score"
-    assert rep.judge == "heuristic+llm"
-
-
-def test_judge_degrades_when_llm_explodes(monkeypatch):
-    """LLM 炸了必须降级到规则分，绝不能把异常抛给 OCR 主流程。"""
-    class _Boom:
-        def score(self, text):
-            raise RuntimeError("device busy")
-
-    j = QualityJudge(QualityConfig(judge="llm", prefilter_high=101, prefilter_low=-1))
-    monkeypatch.setattr(j, "_get_llm", lambda: _Boom())
-    rep = j.judge(_page(GOOD[:600]))
-    assert rep.judge == "heuristic"
-    assert any("LLM" in i for i in rep.issues)
-
-
-def test_judge_without_model_path_falls_back():
-    """没配 model_path 时不该崩，直接用规则分。"""
-    j = QualityJudge(QualityConfig(judge="llm", prefilter_high=101, prefilter_low=-1))
-    rep = j.judge(_page(GOOD[:600]))
-    assert rep.judge == "heuristic"
+    monkeypatch.setattr(heuristic, "score_page", _boom)
+    rep = QualityJudge(QualityConfig()).judge(_page(GOOD))
+    assert rep.verdict == Verdict.good and rep.judge == "none"
+    assert any("质检异常" in i or "gate error" in i for i in rep.issues)
 
 
 def test_summarize_takes_worst_page():
-    j = QualityJudge(QualityConfig(judge="heuristic", threshold=70))
+    j = QualityJudge(QualityConfig(threshold=70))
     reps = [j.judge(_page(GOOD)), j.judge(_page("字")), j.judge(_page(GOOD))]
     s = QualityJudge.summarize(reps)
     assert s is not None and s.verdict == Verdict.poor
@@ -305,33 +220,3 @@ def test_summarize_takes_worst_page():
 
 def test_summarize_empty_is_none():
     assert QualityJudge.summarize([]) is None
-
-
-# ------------------------------------------------------------------ live 用例
-@pytest.mark.live
-@pytest.mark.skipif(os.environ.get("RUN_JUDGE_LIVE") != "1",
-                    reason="需要真实 OpenVINO LLM 权重；设 RUN_JUDGE_LIVE=1 打开")
-def test_live_openvino_judge():
-    """真机判官能力校验（可选路径 `judge: llm`）。模型路径取自 configs/config.yaml。
-
-    ⚠️ 实测结论（2026-08-25，本机 Intel GPU）：
-        Qwen3-0.6B-int4  ：GOOD 90 / BAD 95   -> **无判别力**
-        Qwen2.5-1.5B-fp16：全部 95            -> **无判别力**
-        Qwen3-4B-int8    ：GOOD 100/95, BAD 65/80/20，并能指出具体错处 -> 可用
-    所以默认判官是规则（heuristic），本用例只在你把 model_path 换成 ~4B 时才有意义。
-    """
-    from agentic_ocr.core.config import load_config
-    from agentic_ocr.quality.llm_judge import OpenVinoJudge
-
-    cfg = load_config().quality
-    judge = OpenVinoJudge(model_path=cfg.llm.model_path, device=cfg.llm.device,
-                          max_new_tokens=cfg.llm.max_new_tokens, max_chars=cfg.max_chars)
-    good_score, _ = judge.score(GOOD[:800])
-    bad_score, bad_issues = judge.score(
-        "女生名：张三  班纟及：初二(3)王圧  分娄攵：  一元二次方 hcheng x2+2x+l=O")
-    print(f"\n[live] model={cfg.llm.model_path}\n"
-          f"[live] good={good_score} bad={bad_score} issues={bad_issues}")
-    assert good_score >= 60, "干净文本不该被判差 / clean text must not be flagged"
-    assert bad_score < good_score, (
-        f"该判官分不出乱码（good={good_score} bad={bad_score}）—— 说明模型太小，"
-        f"换 ~4B 或改用默认的 judge: heuristic")

@@ -25,8 +25,7 @@ from agentic_ocr.server.app import create_app  # noqa: E402
 
 def _cfg(tmp_path) -> Config:
     cfg = Config(backend="dummy", output_dir=str(tmp_path / "out"))
-    cfg.quality.judge = "heuristic"          # 离线：不碰 LLM
-    cfg.vlm_fallback.enabled = False
+    cfg.fallback.enabled = False
     return cfg
 
 
@@ -61,7 +60,7 @@ def test_health_exposes_capabilities(tmp_path):
     h = _client(tmp_path).get("/health").json()
     assert h["status"] == "ok" and h["backend"] == "dummy"
     # 运维/客户端要能一眼看清这台节点怎么配的
-    for key in ("quality", "vlm_fallback", "parallel", "cluster", "export"):
+    for key in ("quality", "fallback", "parallel", "cluster", "export"):
         assert key in h, key
     assert h["export"]["formats"] == ["md", "html", "json"]
 

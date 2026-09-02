@@ -29,8 +29,7 @@ from agentic_ocr.server.app import create_app  # noqa: E402
 
 def _client(tmp_path) -> TestClient:
     cfg = Config(backend="dummy", output_dir=str(tmp_path / "out"))
-    cfg.quality.judge = "heuristic"
-    cfg.vlm_fallback.enabled = False
+    cfg.fallback.enabled = False
     return TestClient(create_app(cfg))
 
 

@@ -5,12 +5,12 @@
   real  data : ../K-12-edu-multiagent-app/samples/scan_document_01  （真实扫描件 png/pdf）
 
 运行 / run:
-    # CV 主链路（MinerU pipeline，Intel XPU）批量跑真实扫描件
-    MINERU_DEVICE_MODE=xpu RUN_BATCH_E2E=1 \
+    # 主链路（PP-OCRv6 + OpenVINO）批量跑真实扫描件
+    RUN_BATCH_E2E=1 \
       C:/Users/test/miniforge3/envs/ov_env_py312/python.exe -m pytest tests/test_e2e_real.py -m live -v -s
 
-    # 额外验证 CV -> VLM 级联真的会切换后端（更慢：VLM 单页可达百秒）
-    RUN_CASCADE_E2E=1 ... -k cascade
+    # 额外验证级联真的会切到备用后端 MinerU（更慢：MinerU pipeline 约 29s/页）
+    MINERU_DEVICE_MODE=xpu RUN_CASCADE_E2E=1 ... -k cascade
 """
 from __future__ import annotations
 
@@ -31,10 +31,11 @@ pytestmark = pytest.mark.live
 
 
 def _cfg(tmp_path, **over) -> Config:
-    cfg = Config(backend="mineru", output_dir=str(tmp_path / "out"))
+    """默认组合：主 ppocr（快）+ 备用 mineru（慢但带版面/表格）；回退默认关，按用例打开。"""
+    cfg = Config(backend="ppocr", output_dir=str(tmp_path / "out"))
     cfg.mineru = {"mineru_backend": "pipeline", "lang": "ch"}
-    cfg.quality.judge = "heuristic"
-    cfg.vlm_fallback.enabled = False
+    cfg.fallback.backend = "mineru"
+    cfg.fallback.enabled = False
     cfg.parallel.workers = 1        # 单卡：并发推理没有收益，反而抢显存
     cfg.parallel.batch_size = 3
     for k, v in over.items():
@@ -75,7 +76,7 @@ def test_real_scan_batch(tmp_path):
         text = r.result.markdown
         assert len(text) > 200, f"{r.source} 抽到的文本太少 / too little text: {len(text)}"
         assert any("\u4e00" <= ch <= "\u9fff" for ch in text), "应含中文 / expect CJK"
-        assert r.result.pages[0].backend_used == "mineru"
+        assert r.result.pages[0].backend_used == "ppocr"
     assert Path(res.files["index"]).exists()
 
 
@@ -97,9 +98,7 @@ def test_dummy_dataset_batch(tmp_path):
 @pytest.mark.skipif(not REAL_DIR.exists(), reason=f"缺真实扫描件样本 / missing {REAL_DIR}")
 def test_ppocr_openvino_real_page(tmp_path):
     """PP-OCRv6 + OpenVINO：真实中文页应抽到可观文本，且跑在 GPU（失败会回退 CPU）。"""
-    cfg = _cfg(tmp_path)
-    cfg.backend = "ppocr"
-    mod = OCRModule(cfg)
+    mod = OCRModule(_cfg(tmp_path))     # ppocr 已是默认主后端 / ppocr is the default
     paths = _pick(REAL_DIR, 2)
 
     t0 = time.perf_counter()
@@ -120,17 +119,17 @@ def test_ppocr_openvino_real_page(tmp_path):
 
 
 @pytest.mark.skipif(os.environ.get("RUN_CASCADE_E2E") != "1",
-                    reason="需真实 CV+VLM 两套权重；设 RUN_CASCADE_E2E=1 打开（很慢）")
+                    reason="需 ppocr+mineru 两套权重；设 RUN_CASCADE_E2E=1 打开（很慢）")
 @pytest.mark.skipif(not REAL_DIR.exists(), reason=f"缺真实扫描件样本 / missing {REAL_DIR}")
 def test_real_cascade_switches_backend(tmp_path):
-    """把质检阈值拉到最高，强制每页都判 poor -> 必须看到 VLM 真的接管了页。
+    """把质检阈值拉到最高，强制每页都判 poor -> 必须看到备用后端真的接管了页。
 
     这是"级联真的会切后端"的证据，不是靠 mock。阈值 101 = 无论多好都判不合格。
     """
     cfg = _cfg(tmp_path)
     cfg.quality.threshold = 101              # 强制 poor
-    cfg.vlm_fallback.enabled = True
-    cfg.vlm_fallback.max_pages_ratio = 1.0
+    cfg.fallback.enabled = True
+    cfg.fallback.max_pages_ratio = 1.0
     cfg.parallel.batch_size = 1
 
     mod = OCRModule(cfg)
@@ -139,5 +138,5 @@ def test_real_cascade_switches_backend(tmp_path):
     print(f"\n[cascade] elapsed={res.elapsed_s}s "
           f"fallback_pages={res.meta.get('fallback_pages')} "
           f"backend_used={[p.backend_used for p in res.pages]}")
-    assert res.meta.get("fallback_pages"), "应至少有一页被 VLM 接管 / expect a takeover"
-    assert res.pages[0].backend_used == cfg.vlm_fallback.backend
+    assert res.meta.get("fallback_pages"), "应至少有一页被备用后端接管 / expect a takeover"
+    assert res.pages[0].backend_used == cfg.fallback.backend

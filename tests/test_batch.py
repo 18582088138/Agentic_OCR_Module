@@ -42,8 +42,7 @@ def _tree(root: Path, n: int = 3, nested: int = 2) -> Path:
 
 def _module(tmp_path: Path, **over) -> OCRModule:
     cfg = Config(backend="dummy", output_dir=str(tmp_path / "out"))
-    cfg.quality.judge = "heuristic"          # 不碰 LLM / no LLM in offline tests
-    cfg.vlm_fallback.enabled = False
+    cfg.fallback.enabled = False
     for k, v in over.items():
         setattr(cfg, k, v)
     return OCRModule(cfg)

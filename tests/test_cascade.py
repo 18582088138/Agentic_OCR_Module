@@ -1,4 +1,4 @@
-"""级联离线测试 / cascade offline tests —— CV 主后端 -> 质检 -> VLM 回退。
+"""级联离线测试 / cascade offline tests —— 主后端 -> 规则质检 -> 备用后端回退。
 
 全部用假后端/假判官，零模型零网络。验证的是**编排语义**：谁跑了、谁接管了、上限是否生效、
 出错时是否还能继续。
@@ -55,7 +55,7 @@ class FixedJudge:
     def judge(self, page) -> QualityReport:
         self.calls.append(page.markdown)
         # 回退后端产出的页一律判好（分更高），便于验证"取优"
-        if page.markdown.startswith("vlm"):
+        if page.markdown.startswith("backup"):
             return QualityReport(score=95, verdict=Verdict.good, judge="fake")
         v = self.verdicts.get(page.index, self.default)
         score = 95 if v == "good" else 20
@@ -69,86 +69,86 @@ def _pages(n: int):
 
 def _cfg(**kw) -> Config:
     cfg = Config(backend="dummy")
-    cfg.vlm_fallback.enabled = kw.get("fallback", True)
-    cfg.vlm_fallback.max_pages_ratio = kw.get("ratio", 0.5)
-    cfg.vlm_fallback.unload_after = kw.get("unload_after", False)
+    cfg.fallback.enabled = kw.get("fallback", True)
+    cfg.fallback.max_pages_ratio = kw.get("ratio", 0.5)
+    cfg.fallback.unload_after = kw.get("unload_after", False)
     return cfg
 
 
 # ------------------------------------------------------------------ 基本语义
-def test_all_good_never_loads_vlm():
-    cv, vlm = FakeBackend("cv"), FakeBackend("vlm", text="vlm")
-    runner = CascadeRunner(cv, _cfg(), judge=FixedJudge({}), vlm_factory=lambda: vlm)
+def test_all_good_never_loads_backup():
+    cv, backup = FakeBackend("cv"), FakeBackend("backup", text="backup")
+    runner = CascadeRunner(cv, _cfg(), judge=FixedJudge({}), fallback_factory=lambda: backup)
     results, meta = runner.run(_pages(4))
 
     assert [r.backend_used for r in results] == ["cv"] * 4
     assert meta["fallback_pages"] == []
-    assert vlm.seen == [], "全部合格时不该加载/调用 VLM / VLM must stay untouched"
+    assert backup.seen == [], "全部合格时不该加载/调用备用后端 / backup must stay untouched"
 
 
-def test_poor_page_taken_over_by_vlm():
-    cv, vlm = FakeBackend("cv"), FakeBackend("vlm", text="vlm")
+def test_poor_page_taken_over_by_backup():
+    cv, backup = FakeBackend("cv"), FakeBackend("backup", text="backup")
     runner = CascadeRunner(cv, _cfg(), judge=FixedJudge({1: "poor"}),
-                           vlm_factory=lambda: vlm)
+                           fallback_factory=lambda: backup)
     results, meta = runner.run(_pages(4))
 
     assert meta["fallback_pages"] == [1]
-    assert vlm.seen == [1], "只该重跑质量不足的那一页 / only the poor page is re-run"
-    assert results[1].backend_used == "vlm"
-    assert results[1].markdown.startswith("vlm")
+    assert backup.seen == [1], "只该重跑质量不足的那一页 / only the poor page is re-run"
+    assert results[1].backend_used == "backup"
+    assert results[1].markdown.startswith("backup")
     assert [results[i].backend_used for i in (0, 2, 3)] == ["cv"] * 3
 
 
 def test_fallback_disabled_keeps_cv_result():
-    cv, vlm = FakeBackend("cv"), FakeBackend("vlm", text="vlm")
+    cv, backup = FakeBackend("cv"), FakeBackend("backup", text="backup")
     runner = CascadeRunner(cv, _cfg(fallback=False), judge=FixedJudge({0: "poor"}),
-                           vlm_factory=lambda: vlm)
+                           fallback_factory=lambda: backup)
     results, meta = runner.run(_pages(2))
-    assert meta["fallback_pages"] == [] and vlm.seen == []
+    assert meta["fallback_pages"] == [] and backup.seen == []
     assert results[0].backend_used == "cv"
 
 
 def test_max_pages_ratio_caps_fallback():
     """整份都很差时，只回退最差的一小部分，不把慢路径跑满。"""
-    cv, vlm = FakeBackend("cv"), FakeBackend("vlm", text="vlm")
+    cv, backup = FakeBackend("cv"), FakeBackend("backup", text="backup")
     judge = FixedJudge({i: "poor" for i in range(8)})
-    runner = CascadeRunner(cv, _cfg(ratio=0.25), judge=judge, vlm_factory=lambda: vlm)
+    runner = CascadeRunner(cv, _cfg(ratio=0.25), judge=judge, fallback_factory=lambda: backup)
     results, meta = runner.run(_pages(8))
 
-    assert len(vlm.seen) == 2, vlm.seen           # 8 * 0.25 = 2
+    assert len(backup.seen) == 2, backup.seen           # 8 * 0.25 = 2
     assert meta["fallback_capped"] == {"poor": 8, "cap": 2}
     assert len(meta["fallback_pages"]) == 2
 
 
-def test_vlm_unavailable_degrades_gracefully():
+def test_fallback_unavailable_degrades_gracefully():
     """回退后端加载不出来时，保留 CV 结果并记录原因，不能抛。"""
     cv = FakeBackend("cv")
 
     def _boom():
         raise ImportError("no paddle here")
 
-    runner = CascadeRunner(cv, _cfg(), judge=FixedJudge({0: "poor"}), vlm_factory=_boom)
+    runner = CascadeRunner(cv, _cfg(), judge=FixedJudge({0: "poor"}), fallback_factory=_boom)
     results, meta = runner.run(_pages(2))
     assert meta["fallback_pages"] == []
     assert "fallback_skipped" in meta
     assert results[0].backend_used == "cv"
 
 
-def test_vlm_inference_error_keeps_cv_page():
+def test_fallback_inference_error_keeps_primary_page():
     """回退推理当场炸掉：保留该页 CV 结果，其余页照跑。"""
     cv = FakeBackend("cv")
-    vlm = FakeBackend("vlm", text="vlm", explode=True)
+    backup = FakeBackend("backup", text="backup", explode=True)
     runner = CascadeRunner(cv, _cfg(), judge=FixedJudge({0: "poor", 2: "poor"}),
-                           vlm_factory=lambda: vlm)
+                           fallback_factory=lambda: backup)
     results, meta = runner.run(_pages(4))
     assert meta["fallback_pages"] == []
     assert [r.backend_used for r in results] == ["cv"] * 4
 
 
-def test_worse_vlm_result_is_rejected():
+def test_worse_fallback_result_is_rejected():
     """回退结果反而更差时保留 CV 的（比分取优）。"""
     cv = FakeBackend("cv")
-    vlm = FakeBackend("vlm", text="worse")        # 不以 'vlm' 开头 -> 判官按页序给分
+    backup = FakeBackend("backup", text="worse")        # 不以 'backup' 开头 -> 判官按页序给分
 
     class _Judge(FixedJudge):
         def judge(self, page):
@@ -158,7 +158,7 @@ def test_worse_vlm_result_is_rejected():
             return QualityReport(score=20, verdict=Verdict.poor, judge="fake")
 
     # ratio=1.0：本例要验证"取优"，不要被回退页数上限干扰 / don't let the cap interfere
-    runner = CascadeRunner(cv, _cfg(ratio=1.0), judge=_Judge({}), vlm_factory=lambda: vlm)
+    runner = CascadeRunner(cv, _cfg(ratio=1.0), judge=_Judge({}), fallback_factory=lambda: backup)
     results, meta = runner.run(_pages(2))
     assert meta["fallback_pages"] == []
     assert meta["fallback_rejected"] == [0, 1]
@@ -174,10 +174,10 @@ def test_batch_size_groups_pages():
 
 
 def test_progress_reports_pages_and_fallback():
-    cv, vlm = FakeBackend("cv"), FakeBackend("vlm", text="vlm")
+    cv, backup = FakeBackend("cv"), FakeBackend("backup", text="backup")
     events: list[tuple[str, int, int]] = []
     runner = CascadeRunner(cv, _cfg(), judge=FixedJudge({1: "poor"}),
-                           vlm_factory=lambda: vlm)
+                           fallback_factory=lambda: backup)
     runner.run(_pages(3), on_progress=lambda s, d, t: events.append((s, d, t)))
 
     assert ("page", 3, 3) in events
@@ -195,12 +195,12 @@ def test_progress_callback_errors_are_swallowed():
     assert len(results) == 2
 
 
-def test_unload_after_releases_vlm():
-    cv, vlm = FakeBackend("cv"), FakeBackend("vlm", text="vlm")
+def test_unload_after_releases_backup():
+    cv, backup = FakeBackend("cv"), FakeBackend("backup", text="backup")
     runner = CascadeRunner(cv, _cfg(unload_after=True), judge=FixedJudge({0: "poor"}),
-                           vlm_factory=lambda: vlm)
+                           fallback_factory=lambda: backup)
     runner.run(_pages(2))
-    assert runner._vlm is None, "unload_after=True 时应释放回退后端 / VLM must be released"
+    assert runner._fallback is None, "unload_after=True 时应释放回退后端 / backup must be released"
 
 
 def test_summarize_reports_worst_page():

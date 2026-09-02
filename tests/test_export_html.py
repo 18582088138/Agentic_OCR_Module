@@ -145,8 +145,7 @@ def test_export_batch_index(tmp_path):
 def test_module_end_to_end_produces_three_formats(tmp_path):
     src = _png(tmp_path / "in" / "a.png")
     cfg = Config(backend="dummy", output_dir=str(tmp_path / "out"))
-    cfg.quality.judge = "heuristic"
-    cfg.vlm_fallback.enabled = False
+    cfg.fallback.enabled = False
     res = OCRModule(cfg).process(OCRRequest(path=str(src)))
 
     files = res.meta["files"]
