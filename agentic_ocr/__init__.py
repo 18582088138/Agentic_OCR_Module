@@ -19,6 +19,12 @@ from .core.types import (
     DataType,
     BlockType,
     ROIType,
+    QualityReport,
+    Verdict,
+    BatchRequest,
+    BatchResult,
+    FileResult,
+    JobStatus,
 )
 from .core.config import Config, load_config
 from .engine import OCRModule
@@ -36,6 +42,12 @@ __all__ = [
     "DataType",
     "BlockType",
     "ROIType",
+    "QualityReport",
+    "Verdict",
+    "BatchRequest",
+    "BatchResult",
+    "FileResult",
+    "JobStatus",
 ]
 
 __version__ = "0.0.1"
