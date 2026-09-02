@@ -4,47 +4,32 @@
 # parallelism, cluster topology and output formats.
 
 # ---------------- 主 OCR 后端 / primary backend ----------------
-# 默认走**轻量 CV 类 OCR**（快），质量不足时才回退下面的 vlm_fallback（准但慢）。
-# Default is a lightweight CV OCR; the slow-but-accurate VLM is only a fallback.
-backend: mineru          # mineru | ppocr | paddleocr_vl | glmocr | api | dummy
+# 默认 PP-OCRv6（轻量 CV 类，OpenVINO 直跑 ONNX，本机 Intel GPU 实测 ~1.5s/页）；
+# 质量不足的**那一页**才回退下面的 fallback 后端。
+# Default is PP-OCRv6 (lightweight CV OCR); only poor pages fall back.
+backend: ppocr           # ppocr | mineru | paddleocr_vl | glmocr | api | dummy
 device: auto             # auto | xpu | gpu | cuda | npu | cpu（后端推理设备，失败自动退 CPU）
-models_dir: null         # 权重根目录；null=后端默认(ocr_verify/models)
 output_dir: ./outputs
 pdf_dpi: 200
 save_roi: true
 
 # ---------------- 质量判定 / quality gate ----------------
-# 对**主后端**每页输出打分（信息完整性 / 错别字 / 语义通顺）。低于 threshold 判 poor。
-# Scores each page of the primary backend; below `threshold` triggers the VLM fallback.
+# 对**主后端**每页输出打分，低于 threshold 判 poor -> 触发回退。
+# **纯规则，不接 LLM**：毫秒级、零显存、零依赖，覆盖空白/稀疏/乱码/部首块字符/
+# 数字被认成形近字母(l8,=O)/中文行里拼音乱入/退化重复/置信度。
+# 不用 LLM 判官的原因：实测 Qwen3-0.6B 与 Qwen2.5-1.5B 对乱码**没有判别力**（一律 90–95 分），
+# 要 ~4B 才可用，而那个体量抵消了走轻量 CV 路线的意义 —— 质量真不够时有下面的 fallback 兜底。
 quality:
-  enabled: true
-  # heuristic(默认) = 纯规则，毫秒级、零显存、零依赖，覆盖：空白/稀疏/乱码/部首块字符/
-  #   数字被认成形近字母(l8,=O)/中文行里拼音乱入/退化重复/置信度。
-  # llm = 额外叫一个本地小模型复判语义（**只能拉低分**，盖不住规则已发现的问题）。
-  #   ⚠️ 实测：Qwen3-0.6B 与 Qwen2.5-1.5B 对乱码**没有判别力**（一律 90–95 分），
-  #   要 ~Qwen3-4B 才可用；而 4B 的体量与耗时抵消了走轻量 CV 路线的意义。
-  #   质量真不够时有下面的 vlm_fallback 兜底，所以默认不开 llm。
-  judge: heuristic       # heuristic(默认) | llm | none(不判)
-  threshold: 70          # <threshold -> poor -> 触发 VLM 回退
-  max_chars: 1500        # 送判文本截断长度（控小模型上下文）
-  # 启发式预筛：>=prefilter_high 直接判好、<=prefilter_low 直接判差，
-  # 只有中间地带才真正调 LLM —— 省掉大部分推理开销。
-  prefilter_high: 90
-  prefilter_low: 35
-  llm:
-    # OpenVINO IR 目录（须含 openvino_model.bin）。进程内运行，不依赖任何外部服务。
-    # 仅当 judge: llm 时才加载。**别填 0.6B/1.5B**——实测无判别力；要用就用 ~4B 起。
-    model_path: C:\Users\test\Downloads\xkd\Models\Qwen3-4B-int8-ov
-    device: GPU          # OpenVINO 设备名：GPU | CPU | NPU | AUTO
-    max_new_tokens: 128
+  enabled: true          # false = 不判，等于关掉级联
+  threshold: 70          # <threshold -> poor -> 触发回退
 
-# ---------------- 高精度后备 / VLM fallback ----------------
-# 只在质检判 poor 的**那一页**上调用，默认懒加载（首次触发才载权重，避免与主后端抢显存）。
+# ---------------- 备用后端 / fallback backend ----------------
+# 只在质检判 poor 的**那一页**上调用；懒加载（首次触发才载权重，避免与主后端抢显存）。
+# 默认 MinerU pipeline：比 PP-OCRv6 慢一个量级（~29s/页），但带版面分析、表格结构与 ROI 截图。
 # Invoked per-page only when quality is poor; lazily loaded to avoid VRAM contention.
-vlm_fallback:
+fallback:
   enabled: true
-  backend: paddleocr_vl
-  lazy: true
+  backend: mineru        # 任何已注册后端；想要最高精度可改 paddleocr_vl（更慢）
   unload_after: false    # true=每次回退后释放显存（省显存但每次重载，慢）
   max_pages_ratio: 0.5   # 单文件回退页数占比上限，超出则停止回退（防整卷都走慢路径）
 
@@ -73,13 +58,8 @@ export:
   html_standalone: true       # true=ROI 内联 base64(单文件可分享)；false=引用 roi/ 相对路径
 
 # --- 后端特定子配置 / per-backend options（仅被选中的那个生效）---
-mineru:
-  mineru_backend: pipeline          # pipeline(CV类,轻量快,默认) | vlm-engine(MinerU 自带 VLM)
-  model_id: OpenDataLab/MinerU2.5-2509-1.2B
-  lang: ch
-
-# PP-OCRv6（轻量 CV 类 OCR）—— **OpenVINO 直跑官方 ONNX 权重，不装 paddlepaddle**。
-# 实测本机 Intel GPU：~1.5s/页（MinerU pipeline 约 29s/页），是目前最快的 CV 主后端。
+# PP-OCRv6（**默认主后端**）—— OpenVINO 直跑官方 ONNX 权重，**不装 paddlepaddle**。
+# 实测本机 Intel GPU：~1.5s/页。纯检测+识别：出行级文本框，不出表格结构与 ROI 截图。
 # 权重：python scripts/download_models.py ppocr --tier medium（需代理 ON）
 ppocr:
   tier: medium                      # medium(准) | small | tiny(最快最小)
@@ -95,6 +75,12 @@ ppocr:
   db_thresh: null
   box_thresh: null
   unclip_ratio: null
+
+# MinerU（**默认备用后端**）—— pipeline 模式是轻量 CV 流水线，带版面分析/表格结构/ROI 截图。
+mineru:
+  mineru_backend: pipeline          # pipeline(默认) | vlm-engine(MinerU 自带 VLM，更准更慢)
+  model_id: OpenDataLab/MinerU2.5-2509-1.2B
+  lang: ch
 
 # 注意：model_path 必须指向**含 config.json 的具体模型目录**，不是权重根目录！
 #   对   /home/xxx/models/GLM-OCR        （里面有 config.json）

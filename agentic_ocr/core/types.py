@@ -92,19 +92,19 @@ class ROI(BaseModel):
 class Verdict(str, Enum):
     """质检结论 / quality verdict."""
     good = "good"                        # 可直接使用 / usable as-is
-    poor = "poor"                        # 质量不足，建议回退高精度后端 / trigger VLM fallback
+    poor = "poor"                        # 质量不足，触发备用后端 / trigger fallback backend
 
 
 class QualityReport(BaseModel):
     """OCR 输出质量评估 / quality assessment of an OCR page.
 
-    由轻量 LLM（或纯规则）从**信息完整性 / 错别字 / 语义通顺**三个维度打分。
-    Scored on information completeness, typos and semantic coherence.
+    纯规则打分（见 `quality/heuristic.py`），覆盖信息完整性 / 乱码形近字 / 退化重复。
+    Rule-based scoring — no model involved.
     """
     score: int = 100                     # 0-100，越高越好 / higher is better
     verdict: Verdict = Verdict.good
     issues: list[str] = Field(default_factory=list)   # 命中的问题点 / detected problems
-    judge: str = "none"                  # heuristic | llm | none —— 谁给的分
+    judge: str = "none"                  # heuristic | none —— 谁给的分
     elapsed_s: float = 0.0
 
 

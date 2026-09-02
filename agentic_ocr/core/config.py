@@ -5,8 +5,8 @@ Precedence: env vars > YAML file > built-in defaults.
 
 分段 / sections:
 - 顶层        —— backend(主 OCR) / device / output_dir / pdf_dpi / save_roi
-- `quality`   —— CV 输出质检（轻量 LLM 或规则）
-- `vlm_fallback` —— 质检不合格时回退的高精度 VLM 后端
+- `quality`   —— 主后端输出质检（纯规则，零模型）
+- `fallback`  —— 质检不合格时回退的备用后端
 - `parallel`  —— 单节点并行（文件级 workers + 页级 batch_size）
 - `cluster`   —— 多节点数据并行（coordinator 分派到 worker 节点）
 - `export`    —— 产物格式（md / html / json）
@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import yaml
 from pydantic import BaseModel, Field
@@ -24,31 +24,21 @@ from pydantic import BaseModel, Field
 DEFAULT_CONFIG_PATH = Path(__file__).resolve().parents[2] / "configs" / "config.yaml"
 
 
-class QualityLLMConfig(BaseModel):
-    """质检小 LLM（OpenVINO GenAI）/ tiny judge LLM via OpenVINO GenAI."""
-    model_path: Optional[str] = None     # OpenVINO IR 目录（含 openvino_model.bin）
-    device: str = "GPU"                  # OpenVINO 设备名：GPU | CPU | NPU | AUTO
-    max_new_tokens: int = 128
-
-
 class QualityConfig(BaseModel):
-    """CV 后端输出的质量判定 / quality gate on the primary (CV) backend output."""
+    """主后端输出的质量判定 —— 纯规则、零模型 / rule-only quality gate.
+
+    刻意不接 LLM：判官要 ~4B 才对乱码有判别力，那个体量抵消了走轻量 CV 路线的意义；
+    质量真不够时有 `fallback` 后端兜底。Rules only — an LLM judge would defeat the
+    point of a lightweight CV pipeline, and the fallback backend already covers it.
+    """
     enabled: bool = True
-    judge: str = "heuristic"             # heuristic(默认,快且可靠) | llm(需 ~4B 才有判别力) | none
-    threshold: int = 70                  # 低于此分判 poor -> 触发 VLM 回退
-    max_chars: int = 1500                # 送判文本截断长度（控小模型 ctx）
-    # 启发式预筛的定案边界：>=high 直接判好、<=low 直接判差，只有中间地带才调 LLM。
-    # Heuristic pre-filter: only the middle band pays for an LLM call.
-    prefilter_high: int = 90
-    prefilter_low: int = 35
-    llm: QualityLLMConfig = Field(default_factory=QualityLLMConfig)
+    threshold: int = 70                  # 低于此分判 poor -> 触发 fallback 后端
 
 
-class VLMFallbackConfig(BaseModel):
-    """质量不足时的高精度后备后端 / high-accuracy backup backend."""
+class FallbackConfig(BaseModel):
+    """质检不合格时的备用后端 / backup backend for pages the gate rejects."""
     enabled: bool = True
-    backend: str = "paddleocr_vl"        # 任何已注册后端名 / any registered backend
-    lazy: bool = True                    # 只在首次触发时加载权重（避免与主后端抢显存）
+    backend: str = "mineru"              # 任何已注册后端名 / any registered backend
     unload_after: bool = False           # 每次回退后释放显存（省显存但每次重载，慢）
     max_pages_ratio: float = 0.5         # 单文件回退页数占比上限，超出则不再回退
 
@@ -90,16 +80,15 @@ class ExportConfig(BaseModel):
 
 class Config(BaseModel):
     """运行时配置。Runtime config."""
-    backend: str = "mineru"              # mineru | ppocr | paddleocr_vl | glmocr | api | dummy
+    backend: str = "ppocr"               # ppocr | mineru | paddleocr_vl | glmocr | api | dummy
     device: str = "auto"                 # auto | xpu | gpu | cuda | npu | cpu
-    models_dir: Optional[str] = None     # 权重根目录；None=后端默认
     output_dir: str = "./outputs"
     pdf_dpi: int = 200
     save_roi: bool = True
 
     # 功能分段 / feature sections
     quality: QualityConfig = Field(default_factory=QualityConfig)
-    vlm_fallback: VLMFallbackConfig = Field(default_factory=VLMFallbackConfig)
+    fallback: FallbackConfig = Field(default_factory=FallbackConfig)
     parallel: ParallelConfig = Field(default_factory=ParallelConfig)
     cluster: ClusterConfig = Field(default_factory=ClusterConfig)
     export: ExportConfig = Field(default_factory=ExportConfig)
@@ -117,10 +106,10 @@ class Config(BaseModel):
         return getattr(self, key, {}) or {}
 
     def for_backend(self, name: str) -> "Config":
-        """派生一个「只换主后端」的副本 —— 供 VLM 回退复用 create_backend()。
+        """派生一个「只换主后端」的副本 —— 供回退后端复用 create_backend()。
 
-        Derive a copy with a different primary backend (used by the VLM fallback so it
-        can reuse the existing registry/loader path instead of duplicating it).
+        Derive a copy with a different primary backend (used by the fallback so it can
+        reuse the existing registry/loader path instead of duplicating it).
         """
         clone = self.model_copy(deep=True)
         clone.backend = name
