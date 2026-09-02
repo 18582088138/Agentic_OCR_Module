@@ -65,10 +65,8 @@ def create_app(config: Config | str | None = None):
             "loaded": module.backend._loaded,
             "torch": _torch_probe(),                           # 服务进程内实测
             # 以下为能力摘要，便于客户端/运维一眼看清这台节点怎么配的
-            "quality": {"enabled": cfg.quality.enabled, "judge": cfg.quality.judge,
-                        "threshold": cfg.quality.threshold},
-            "vlm_fallback": {"enabled": cfg.vlm_fallback.enabled,
-                             "backend": cfg.vlm_fallback.backend},
+            "quality": {"enabled": cfg.quality.enabled, "threshold": cfg.quality.threshold},
+            "fallback": {"enabled": cfg.fallback.enabled, "backend": cfg.fallback.backend},
             "parallel": {"workers": cfg.parallel.workers,
                          "batch_size": cfg.parallel.batch_size},
             "cluster": {"role": cfg.cluster.role, "nodes": len(cfg.cluster.active_nodes())},

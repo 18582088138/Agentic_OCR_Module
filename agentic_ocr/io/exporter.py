@@ -118,7 +118,7 @@ def render_html(result: OCRResult, out: Path, *, standalone: bool = True) -> str
             meta_bits.append("<span><b>问题 / issues</b> "
                              + _html.escape("; ".join(result.quality.issues[:5])) + "</span>")
     if fallback:
-        meta_bits.append(f"<span><b>VLM 回退页 / fallback</b> {_html.escape(str(fallback))}</span>")
+        meta_bits.append(f"<span><b>回退页 / fallback</b> {_html.escape(str(fallback))}</span>")
 
     body = (f"<h1>OCR 结果 / result</h1>\n"
             f'<div class="meta">{"".join(meta_bits)}</div>\n'

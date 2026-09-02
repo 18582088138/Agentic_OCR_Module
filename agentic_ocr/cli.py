@@ -1,6 +1,6 @@
 """命令行入口 / CLI —— `agentic-ocr <输入>`，输入可为单个文件**或整个文件夹**。
 
-单文件：走完整级联（CV -> 质检 -> 必要时 VLM 回退）并导出 md/html/json。
+单文件：走完整级联（主后端 -> 规则质检 -> 必要时回退备用后端）并导出 md/html/json。
 文件夹：并行批量（`--workers` 文件级、`--batch-size` 页级），另出 summary.json + index.html。
 """
 from __future__ import annotations
@@ -27,9 +27,7 @@ def _build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--workers", type=int, default=None, help="文件级并行数 / file-level lanes")
     ap.add_argument("--batch-size", type=int, default=None, help="页级批大小 / pages per call")
     ap.add_argument("--no-quality", action="store_true", help="关闭质量判定")
-    ap.add_argument("--no-vlm-fallback", action="store_true", help="关闭 VLM 回退")
-    ap.add_argument("--judge", default=None, choices=["llm", "heuristic", "none"],
-                    help="覆盖质检方式 / override quality judge")
+    ap.add_argument("--no-fallback", action="store_true", help="关闭备用后端回退")
     ap.add_argument("--list-backends", action="store_true", help="列出已注册后端")
     return ap
 
@@ -42,10 +40,8 @@ def _apply_overrides(cfg, args) -> None:
         cfg.device = args.device
     if args.no_quality:
         cfg.quality.enabled = False
-    if args.judge:
-        cfg.quality.judge = args.judge
-    if args.no_vlm_fallback:
-        cfg.vlm_fallback.enabled = False
+    if args.no_fallback:
+        cfg.fallback.enabled = False
     if args.workers:
         cfg.parallel.workers = args.workers
     if args.batch_size:
@@ -88,7 +84,7 @@ def _run_single(mod, target: str, args) -> int:
           + (f" quality={q.verdict.value}({q.score}) judge={q.judge}" if q else ""))
     fb = res.meta.get("fallback_pages") or []
     if fb:
-        print(f"  VLM 回退页 / fallback pages: {fb}")
+        print(f"  回退页 / fallback pages: {fb}")
     for k, v in (res.meta.get("files") or {}).items():
         print(f"  {k}: {v}")
     return 0

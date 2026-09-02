@@ -277,7 +277,7 @@ def create_gui(config: Config | str | None = None):
                         log.push("质检 / quality: " + "; ".join(q.issues[:3]))
                     fb = res.meta.get("fallback_pages") or []
                     if fb:
-                        log.push(f"VLM 回退页 / fallback pages: {fb}")
+                        log.push(f"回退页 / fallback pages: {fb}")
                     for k, v in (res.meta.get("files") or {}).items():
                         log.push(f"{k}: {v}")
                     md_view.content = res.markdown or "*(无文本 / no text)*"

@@ -3,6 +3,7 @@
 用法 / usage:
     # 本地/跨节点均可（其他节点用打印出的 remote 地址访问）
     python scripts/serve.py --backend dummy --port 8000
+    python scripts/serve.py --port 8000                        # 用 config 里的默认后端 ppocr
     MINERU_DEVICE_MODE=xpu python scripts/serve.py --backend mineru --port 8000
 
 要点：本地服务不走代理（自动清 *_PROXY + 设 NO_PROXY）；跨节点时防火墙需放行该端口。

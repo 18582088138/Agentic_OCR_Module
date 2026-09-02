@@ -117,7 +117,7 @@ def run_single(base: str, path: str, timeout: float, out: str | None) -> int:
           + (f"  quality={q.get('verdict')}({q.get('score')})" if q else ""))
     fb = (d.get("meta") or {}).get("fallback_pages") or []
     if fb:
-        print(f"  VLM 回退页 / fallback pages: {fb}")
+        print(f"  回退页 / fallback pages: {fb}")
     for i, p in enumerate(d.get("pages", [])):
         print(f"  page{i}: blocks={len(p['blocks'])} rois={len(p['rois'])} "
               f"md={len(p['markdown'])}chars backend={p.get('backend_used')}")
