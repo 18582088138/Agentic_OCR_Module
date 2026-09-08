@@ -122,18 +122,19 @@ def create_gui(config: Config | str | None = None):
             with batch_table:
                 ui.label(f"批量结果 / batch results ({res.total})") \
                     .classes("text-sm font-semibold")
+                # 字段提取复用 FileResult.summary()（与终端表/HTML 表/summary.json 同源），
+                # 这里只做列名映射与显示格式化。
                 rows = []
                 for r in res.results:
-                    q = r.result.quality if r.result else None
-                    fb = (r.result.meta.get("fallback_pages") if r.result else None) or []
+                    s = r.summary()
                     rows.append({
-                        "file": r.source,
-                        "status": r.error or r.status,
-                        "quality": f"{q.verdict.value}({q.score})" if q else "-",
-                        "fallback": len(fb),
-                        "pages": len(r.result.pages) if r.result else 0,
-                        "elapsed": f"{r.elapsed_s:.1f}s",
-                        "node": r.node,
+                        "file": s["source"],
+                        "status": s["error"] or s["status"],
+                        "quality": s["quality_text"],
+                        "fallback": s["fallback_count"],
+                        "pages": s["pages"],
+                        "elapsed": f"{s['elapsed_s']:.1f}s",
+                        "node": s["node"],
                     })
                 ui.table(columns=[
                     {"name": k, "label": lbl, "field": k, "align": "left"}

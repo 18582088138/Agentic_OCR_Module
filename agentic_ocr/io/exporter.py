@@ -68,11 +68,19 @@ def _page(title: str, body: str) -> str:
 
 
 def _quality_badge(q) -> str:
+    """质量徽章。接受 QualityReport 或它 model_dump 出来的 dict，两种都行。
+
+    Accepts either a QualityReport or its dumped dict (batch rows carry dicts).
+    """
     if q is None:
         return ""
-    verdict = getattr(q.verdict, "value", str(q.verdict))
+    if isinstance(q, dict):
+        verdict, score = q.get("verdict"), q.get("score")
+    else:
+        verdict, score = q.verdict, q.score
+    verdict = getattr(verdict, "value", str(verdict))
     cls = "good" if verdict == "good" else "poor"
-    return f'<span class="badge {cls}">{verdict} {q.score}</span>'
+    return f'<span class="badge {cls}">{verdict} {score}</span>'
 
 
 def _roi_gallery(result: OCRResult, out: Path, standalone: bool) -> str:
@@ -195,53 +203,40 @@ def export_batch(batch: BatchResult, out_dir: str | Path,
     files: dict[str, str] = {}
 
     # summary.json：不内嵌每个文件的完整 OCRResult（会很大），只留索引信息。
+    # 每行由 FileResult.summary() 产出 —— 与终端表/GUI 表/下面的 HTML 表同一份字段提取。
+    rows = [r.summary() for r in batch.results]
     summary = {
         "job_id": batch.job_id,
         "status": getattr(batch.status, "value", str(batch.status)),
         "total": batch.total, "done": batch.done, "failed": batch.failed,
         "elapsed_s": batch.elapsed_s,
         "meta": batch.meta,
-        "results": [
-            {
-                "source": r.source, "status": r.status, "error": r.error,
-                "node": r.node, "elapsed_s": r.elapsed_s,
-                "pages": len(r.result.pages) if r.result else 0,
-                "backend": r.result.backend if r.result else None,
-                "quality": (r.result.quality.model_dump()
-                            if (r.result and r.result.quality) else None),
-                "fallback_pages": (r.result.meta.get("fallback_pages")
-                                   if r.result else None),
-                "files": r.files,
-            }
-            for r in batch.results
-        ],
+        "results": rows,
     }
     sp = out / "summary.json"
     sp.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     files["summary"] = str(sp)
 
     if export_cfg is None or export_cfg.wants("html"):
-        rows = []
-        for r in batch.results:
-            q = r.result.quality if r.result else None
-            link = r.files.get("html") or r.files.get("md") or ""
+        trs = []
+        for s in rows:                       # 复用上面 summary() 的同一批行 / same rows
+            link = s["files"].get("html") or s["files"].get("md") or ""
             if link:
                 try:
                     link = Path(link).relative_to(out).as_posix()
                 except ValueError:
                     link = Path(link).as_uri()
-            name = (f'<a href="{link}">{_html.escape(r.source)}</a>' if link
-                    else _html.escape(r.source))
-            fb = (r.result.meta.get("fallback_pages") if r.result else None) or []
-            cell_err = ' class="err"' if r.status != "ok" else ""
-            rows.append(
+            name = (f'<a href="{link}">{_html.escape(s["source"])}</a>' if link
+                    else _html.escape(s["source"]))
+            cell_err = ' class="err"' if s["status"] != "ok" else ""
+            trs.append(
                 f"<tr><td>{name}</td>"
-                f"<td{cell_err}>{_html.escape(r.error or r.status)}</td>"
-                f"<td>{_quality_badge(q)}</td>"
-                f"<td>{len(fb)}</td>"
-                f"<td>{len(r.result.pages) if r.result else 0}</td>"
-                f"<td>{r.elapsed_s:.1f}s</td>"
-                f"<td>{_html.escape(r.node)}</td></tr>")
+                f"<td{cell_err}>{_html.escape(s['error'] or s['status'])}</td>"
+                f"<td>{_quality_badge(s['quality'])}</td>"
+                f"<td>{s['fallback_count']}</td>"
+                f"<td>{s['pages']}</td>"
+                f"<td>{s['elapsed_s']:.1f}s</td>"
+                f"<td>{_html.escape(s['node'])}</td></tr>")
         body = (
             f"<h1>批量 OCR 汇总 / batch summary</h1>\n"
             f'<div class="meta">'
@@ -254,7 +249,7 @@ def export_batch(batch: BatchResult, out_dir: str | Path,
             f"<th>文件 / file</th><th>状态 / status</th><th>质量 / quality</th>"
             f"<th>回退页 / fallback</th><th>页数 / pages</th><th>耗时 / elapsed</th>"
             f"<th>节点 / node</th>"
-            f"</tr></thead><tbody>{''.join(rows)}</tbody></table>")
+            f"</tr></thead><tbody>{''.join(trs)}</tbody></table>")
         ip = out / "index.html"
         ip.write_text(_page(f"批量 OCR · {batch.job_id or 'batch'}", body), encoding="utf-8")
         files["index"] = str(ip)

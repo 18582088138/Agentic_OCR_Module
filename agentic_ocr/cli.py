@@ -107,14 +107,11 @@ def _run_batch(mod, target: str, args) -> int:
           f"in {res.elapsed_s}s")
     print(f"{'文件 / file':<34}{'状态':<8}{'质量':<12}{'回退':<6}{'页':<5}{'耗时':<9}节点")
     for r in res.results:
-        q = r.result.quality if r.result else None
-        qs = f"{q.verdict.value}({q.score})" if q else "-"
-        fb = len((r.result.meta.get("fallback_pages") if r.result else None) or [])
-        pages = len(r.result.pages) if r.result else 0
-        print(f"{r.source[:33]:<34}{r.status:<8}{qs:<12}{fb:<6}{pages:<5}"
-              f"{r.elapsed_s:<9.1f}{r.node}")
-        if r.error:
-            print(f"    ! {r.error}")
+        s = r.summary()          # 与 HTML/GUI/summary.json 同一份字段提取
+        print(f"{s['source'][:33]:<34}{s['status']:<8}{s['quality_text']:<12}"
+              f"{s['fallback_count']:<6}{s['pages']:<5}{s['elapsed_s']:<9.1f}{s['node']}")
+        if s["error"]:
+            print(f"    ! {s['error']}")
     for k, v in (res.files or {}).items():
         print(f"  {k}: {v}")
     return 0 if res.failed == 0 else 1

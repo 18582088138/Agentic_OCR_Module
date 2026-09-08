@@ -184,6 +184,40 @@ class FileResult(BaseModel):
     result: Optional[OCRResult] = None
     files: dict[str, str] = Field(default_factory=dict)   # 产物路径 / output artifacts
 
+    def summary(self) -> dict[str, Any]:
+        """一行摘要 —— 「一个批量条目怎么摘要」的**唯一定义**。
+
+        四个消费方共用它，避免同一套 `result.quality` / `meta["fallback_pages"]` /
+        `len(pages)` 的取值散落各处：
+          - `io/exporter.export_batch`  -> summary.json 的 results[] 与 index.html 表格
+          - `cli._run_batch`            -> 终端表
+          - `gui/app._render_batch`     -> NiceGUI 表
+          - `scripts/client.py`         -> **不共用代码**（纯 stdlib 单文件，只拿得到 HTTP
+            返回的 dict），但读的就是本方法产出的键名，故键名必须保持一致。
+
+        ⚠️ `quality`（dict|None）与 `fallback_pages`（list）是**下游契约**，键名与类型不可改。
+        """
+        res = self.result
+        q = res.quality if res else None
+        # 保持原样透传（可能是 None）—— summary.json 的既有形态，不做 None->[] 归一
+        fb = res.meta.get("fallback_pages") if res else None
+        return {
+            # --- 以下键名/类型即 summary.json 的既有契约，顺序也保持一致 ---
+            "source": self.source,
+            "status": self.status,
+            "error": self.error,
+            "node": self.node,
+            "elapsed_s": self.elapsed_s,
+            "pages": len(res.pages) if res else 0,
+            "backend": res.backend if res else None,
+            "quality": q.model_dump() if q else None,
+            "fallback_pages": fb,
+            "files": self.files,
+            # --- 以下为纯展示派生值（表格用），summary.json 里多出这两个键 ---
+            "quality_text": f"{q.verdict.value}({q.score})" if q else "-",
+            "fallback_count": len(fb or []),
+        }
+
 
 class BatchResult(BaseModel):
     """一次批量任务的汇总 / batch job summary."""
