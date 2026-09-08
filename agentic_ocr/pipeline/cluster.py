@@ -8,6 +8,10 @@ A worker is just an unmodified server of this module; scaling out = add its URL 
 - 纯标准库 HTTP（不引 requests/httpx），且**强制空代理**——内网 IP 被公司代理拦是本项目
   踩过最贵的坑（见 K12 的 proxy-bypass 修复）。
 - 节点不可达 -> 探活阶段剔除并 log，不报错；全部不可达 -> 退化为纯本地处理。
+
+⚠️ 下面的 multipart 拼装与空 ProxyHandler 与 `scripts/client.py` **刻意重复**，不要合并 ——
+那个文件要保持"拷一个文件就能在未装 agentic_ocr 的节点上测"的属性。任一处改动请同步另一处。
+Deliberate duplication with scripts/client.py; keep both in sync.
 """
 from __future__ import annotations
 

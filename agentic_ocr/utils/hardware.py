@@ -1,7 +1,8 @@
 """设备选择 / device selection —— Intel XPU 优先，其次 CUDA，兜底 CPU。
 
-移植自 ocr_verify/common.py。NPU（OpenVINO）留待后续里程碑。
-Ported from ocr_verify/common.py. NPU (OpenVINO) is a later milestone.
+移植自 ocr_verify/common.py。OpenVINO 设备（GPU/NPU）不走这里 —— `ppocr` 后端自己映射
+（见 `backends/ppocr_backend.py:_ov_device`），因为 OpenVINO 的设备名与 torch 的不是一套。
+Torch device picking only; OpenVINO backends map their own device names.
 """
 from __future__ import annotations
 
@@ -23,20 +24,3 @@ def pick_device(prefer: str | None = None) -> str:
     except Exception:
         pass
     return "cpu"
-
-
-def torch_dtype_for(device: str):
-    """XPU/CUDA 用 fp16，CPU 用 fp32。"""
-    import torch
-    return torch.float16 if device in ("xpu", "cuda") else torch.float32
-
-
-def empty_cache(device: str) -> None:
-    try:
-        import torch
-        if device == "xpu":
-            torch.xpu.empty_cache()
-        elif device == "cuda":
-            torch.cuda.empty_cache()
-    except Exception:
-        pass

@@ -19,6 +19,12 @@
     python scripts/client.py --url http://127.0.0.1:8000 --cluster
 
 要点：请求强制**不走代理**（Intel 内网关键），无论目标是 localhost 还是远程 IP。
+
+⚠️ 下面的 multipart 拼装与空 ProxyHandler 与 `agentic_ocr/pipeline/cluster.py`（NodeClient）
+**刻意重复**，不要合并 —— 换来的是本文件可以单独拷到未安装 agentic_ocr 的机器上直接跑。
+任一处改动请同步另一处。表格字段名与 `FileResult.summary()` 保持一致（那边是模型对象，
+这边只有 HTTP 返回的 dict，故共用字段名而不共用代码）。
+Deliberate duplication with pipeline/cluster.py — keeps this file copy-paste portable.
 """
 from __future__ import annotations
 

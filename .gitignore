@@ -8,3 +8,7 @@ models/
 benchmarks/results/
 build/
 dist/
+/result.json
+
+# 远端部署参数（含内网 IP/账号）—— 只提交 .example / deployment settings: commit the example only
+deploy/remote.env
