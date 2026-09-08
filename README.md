@@ -54,7 +54,7 @@ pip install -e ".[ppocr]"                                   # openvino + opencv 
 python scripts/download_models.py ppocr --tier medium        # det+rec 两个 ONNX（需代理 ON）
 # tier: medium(准) | small | tiny(最快最小)
 ```
-权重默认落 `../ocr_verify/models/ppocrv6/`，可用 config `ppocr.model_dir` 覆盖。
+权重默认落 `models/ppocrv6/`（即 `download_models.py` 的 `--dir` 默认值），可用 config `ppocr.model_dir` 覆盖。
 预处理/后处理常量（DB 阈值、归一化、CTC 字典）全部从权重自带的 `inference.yml` 读，与官方实现对齐。
 
 > 一键装：`pip install -e ".[all]" --no-build-isolation`（含除 glmocr 外的全部）；`glmocr` 因 tf 版本互斥单独装。torch(+XPU) 按平台单独装（见「安装环境」）。

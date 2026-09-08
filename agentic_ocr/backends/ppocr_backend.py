@@ -16,7 +16,8 @@
 Runs the official PP-OCRv6 ONNX weights directly on OpenVINO (Intel GPU/NPU/CPU); no
 paddlepaddle dependency. All pre/post-processing constants are read from `inference.yml`.
 
-权重 / weights（默认目录 `ocr_verify/models/ppocrv6/`，可用 config `model_dir` 覆盖）：
+权重 / weights（默认找 `<repo>/models/ppocrv6/`，其次旧位置 `../ocr_verify/models/ppocrv6/`；
+可用 config `ppocr.model_dir` 覆盖）：
     huggingface-cli download PaddlePaddle/PP-OCRv6_medium_det_onnx --local-dir <dir>/PP-OCRv6_medium_det_onnx
     huggingface-cli download PaddlePaddle/PP-OCRv6_medium_rec_onnx --local-dir <dir>/PP-OCRv6_medium_rec_onnx
 或 `python scripts/download_models.py ppocr --tier medium`（下载需代理 ON）。
@@ -35,8 +36,27 @@ from .base import OCRBackend
 
 logger = logging.getLogger("agentic_ocr.backends.ppocr")
 
-# 权重根目录默认值：与其它后端一致，放在同级 ocr_verify/models 下。
-_DEFAULT_ROOT = Path(__file__).resolve().parents[3] / "ocr_verify" / "models" / "ppocrv6"
+_REPO = Path(__file__).resolve().parents[2]
+
+# 权重根目录候选，按顺序找第一个存在的：
+#   ① 仓库内 models/ppocrv6 —— `scripts/download_models.py ppocr` 的**默认落点**
+#      （它的 --dir 默认 "./models"），所以按文档装完就在这儿；
+#   ② 兼容旧位置 ../ocr_verify/models/ppocrv6（早期手工放权重的地方）。
+# 之前只认 ② 而下载脚本写 ①，导致"照文档装完后端却报找不到"。
+# Candidate roots: the download script's default first, then the legacy location.
+_DEFAULT_ROOTS = (
+    _REPO / "models" / "ppocrv6",
+    _REPO.parent / "ocr_verify" / "models" / "ppocrv6",
+)
+
+
+def _default_root() -> Path:
+    """返回第一个真实存在的候选目录；都不存在时返回首选（供报错信息展示）。"""
+    for root in _DEFAULT_ROOTS:
+        if root.is_dir():
+            return root
+    return _DEFAULT_ROOTS[0]
+
 
 _MISSING_HINT = (
     "PP-OCRv6 ONNX 权重未找到 / weights not found: {path}\n"
@@ -63,7 +83,7 @@ class PPOCRBackend(OCRBackend):
 
         opts = self.options
         tier = str(opts.get("tier", "medium")).lower()
-        root = Path(opts.get("model_dir") or _DEFAULT_ROOT)
+        root = Path(opts.get("model_dir") or _default_root())
         det_dir = Path(opts.get("det_dir") or root / f"PP-OCRv6_{tier}_det_onnx")
         rec_dir = Path(opts.get("rec_dir") or root / f"PP-OCRv6_{tier}_rec_onnx")
         for d in (det_dir, rec_dir):

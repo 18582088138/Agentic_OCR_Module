@@ -63,7 +63,7 @@ export:
 # 权重：python scripts/download_models.py ppocr --tier medium（需代理 ON）
 ppocr:
   tier: medium                      # medium(准) | small | tiny(最快最小)
-  model_dir: null                   # 权重根目录；null = ocr_verify/models/ppocrv6
+  model_dir: null                   # 权重根目录；null = <repo>/models/ppocrv6（下载脚本默认落点）
   device: null                      # null=跟随顶层 device；或直接写 OpenVINO 设备名 GPU|CPU|NPU
   limit_side_len: 960               # 检测输入长边上限（越大越准越慢）
   drop_score: 0.5                   # 识别置信度低于此值的行丢弃
@@ -91,7 +91,9 @@ glmocr:
   model_id: zai-org/GLM-OCR
 
 paddleocr_vl:
-  model_path: C:\Users\test\Downloads\xkd\Multi-agent-app\ocr_verify\models\paddleocr_vl
+  # null = 按 model_id 走 HF 缓存（本机已有完整快照，无需重新下载）。
+  # 想固定到某个本地目录时才填绝对路径 —— 原先指向已被删除的 ocr_verify/models/，会直接报错。
+  model_path: null
   model_id: PaddlePaddle/PaddleOCR-VL
 
 api:
