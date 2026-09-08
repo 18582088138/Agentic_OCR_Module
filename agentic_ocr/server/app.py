@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import tempfile
 import traceback
+from contextlib import contextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
@@ -32,6 +33,23 @@ from ..core.config import Config, load_config
 from ..core.types import BatchRequest, OCRRequest, OCRResult
 from ..engine import OCRModule
 from ..pipeline.jobs import JobStore
+
+
+@contextmanager
+def _as_http_500():
+    """未预期异常 -> 服务端控制台完整堆栈 + HTTP 500。
+
+    `traceback.print_exc()` 不能省：远端 500 光看客户端那行消息定不了位（见 commit 0e1ca6c
+    的 "HTTP Error 500" 排查）。收成一处后，新加端点不会漏掉这一步。
+    HTTPException 原样放行 —— 端点里主动抛的 4xx 不该被吞成 500。
+    """
+    try:
+        yield
+    except HTTPException:
+        raise
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        raise HTTPException(500, f"{type(e).__name__}: {e}") from e
 
 
 def create_app(config: Config | str | None = None):
@@ -83,13 +101,11 @@ def create_app(config: Config | str | None = None):
         """JSON 请求：path（服务端本地路径）或 image_b64（内联图片）。"""
         if not request.path and not request.image_b64:
             raise HTTPException(400, "需要 path 或 image_b64 / need path or image_b64")
-        try:
-            return module.process(request)
-        except FileNotFoundError as e:
-            raise HTTPException(404, str(e))
-        except Exception as e:  # noqa: BLE001
-            traceback.print_exc()      # 完整堆栈打到服务端控制台 / full stack to server console
-            raise HTTPException(500, f"{type(e).__name__}: {e}")
+        with _as_http_500():
+            try:
+                return module.process(request)
+            except FileNotFoundError as e:      # 语义不同：路径不存在是 404，不是 500
+                raise HTTPException(404, str(e)) from e
 
     @app.post("/ocr/upload", response_model=OCRResult)
     def ocr_upload(
@@ -108,11 +124,8 @@ def create_app(config: Config | str | None = None):
         else:
             req = OCRRequest(image_b64=base64.b64encode(raw).decode(),
                              filename=name, data_type=data_type, save_roi=save_roi)
-        try:
+        with _as_http_500():
             return module.process(req)
-        except Exception as e:  # noqa: BLE001
-            traceback.print_exc()      # 完整堆栈打到服务端控制台 / full stack to server console
-            raise HTTPException(500, f"{type(e).__name__}: {e}")
 
     # ------------------------------------------------------------------ 批量
     @app.post("/ocr/batch")
@@ -146,11 +159,8 @@ def create_app(config: Config | str | None = None):
         req = BatchRequest(dir=dir, paths=paths, recursive=recursive,
                            data_type=data_type, save_roi=save_roi,
                            workers=workers, batch_size=batch_size)
-        try:
+        with _as_http_500():
             job = jobs.submit(req, wait=wait)
-        except Exception as e:  # noqa: BLE001
-            traceback.print_exc()
-            raise HTTPException(500, f"{type(e).__name__}: {e}")
         return job.snapshot()
 
     @app.get("/ocr/jobs")
