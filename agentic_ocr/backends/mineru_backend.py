@@ -61,8 +61,6 @@ _ROI_MAP = {
 @register_backend("mineru")
 class MineruBackend(OCRBackend):
     name = "mineru"
-    # do_parse 天然吃 list（pdf_file_names / pdf_bytes_list）-> 真批推理。
-    supports_batch = True
 
     def load(self) -> None:
         # 设备：config 优先，其次 env，最后自动探测 / device resolution
