@@ -124,6 +124,14 @@ def _env_override(data: dict[str, Any]) -> dict[str, Any]:
         data["device"] = os.environ["AGENTIC_OCR_DEVICE"]
     if os.environ.get("AGENTIC_OCR_OUTPUT_DIR"):
         data["output_dir"] = os.environ["AGENTIC_OCR_OUTPUT_DIR"]
+    # 只跑主后端：AGENTIC_OCR_FALLBACK=0 关掉备用后端回退。
+    # 用途：只想评测主后端本身的效果，或备用后端在该机器上装不起来（如缺 torchvision 的
+    # MinerU）时避免每个 poor 页都白试一次。/ primary-only runs, or when the backup can't load.
+    fb = os.environ.get("AGENTIC_OCR_FALLBACK")
+    if fb is not None:
+        cur = dict(data.get("fallback") or {})
+        cur["enabled"] = str(fb).strip().lower() not in {"0", "false", "no", "off", ""}
+        data["fallback"] = cur
     # 集群：AGENTIC_OCR_ROLE=coordinator，AGENTIC_OCR_NODES="http://a:8000,http://b:8000"
     role, nodes = os.environ.get("AGENTIC_OCR_ROLE"), os.environ.get("AGENTIC_OCR_NODES")
     if role or nodes:

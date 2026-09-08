@@ -103,3 +103,12 @@ def test_datatype_hint_flows_through(tmp_path):
     cfg = Config(backend="dummy", output_dir=str(tmp_path / "out"))
     res = OCRModule(cfg).process(OCRRequest(path=str(src), data_type=DataType.exam_paper))
     assert res.data_type == DataType.exam_paper
+
+
+def test_env_disables_fallback(monkeypatch):
+    """AGENTIC_OCR_FALLBACK=0 -> 只跑主后端（评测主后端 / 备用后端装不起来时用）。"""
+    from agentic_ocr.core.config import load_config
+    monkeypatch.setenv("AGENTIC_OCR_FALLBACK", "0")
+    assert load_config().fallback.enabled is False
+    monkeypatch.setenv("AGENTIC_OCR_FALLBACK", "1")
+    assert load_config().fallback.enabled is True
