@@ -5,6 +5,9 @@
 该模型为固定识别任务、不做视觉区域分类，故不派生 table/formula/figure ROI（rois 留空）。
 Ported from the verified pipeline. Blocks come from Spotting line boxes; no visual-region ROIs.
 
+加载与生成的样板在 `_hf_vlm.HFVlmBackend`（与 glmocr 共用）；本文件只留 PaddleOCR-VL 特有的：
+两个必需 shim、双任务（OCR + Spotting）、按任务的像素上限、LOC 坐标解析。
+
 依赖 / deps: pip install "agentic-ocr[paddleocr-vl]" —— transformers 4.55–4.57（本机在 `ov_env_py312` 运行）。
 两个 shim 必需：create_causal_mask kwarg 改名 + 强制 use_cache=True（否则 0.26 tok/s 灾难）。
 """
@@ -14,8 +17,7 @@ import re
 
 from ..core.registry import register_backend
 from ..core.types import BBox, Block, BlockType, PageResult
-from ..utils.hardware import pick_device
-from .base import OCRBackend
+from ._hf_vlm import HFVlmBackend
 
 OCR_PROMPT = "OCR:"
 SPOTTING_PROMPT = "Spotting:"
@@ -40,56 +42,31 @@ def _install_causal_mask_shim() -> None:
 
 
 @register_backend("paddleocr_vl")
-class PaddleocrVlBackend(OCRBackend):
+class PaddleocrVlBackend(HFVlmBackend):
     name = "paddleocr_vl"
+    default_model_id = "PaddlePaddle/PaddleOCR-VL"
+    auto_class = "AutoModelForCausalLM"
+    trust_remote_code = True
 
-    def load(self) -> None:
-        import torch
-        from transformers import AutoModelForCausalLM, AutoProcessor
-
-        self.device = pick_device(self.config.device)
-        model_dir = self.options.get("model_path") or self.options.get(
-            "model_id", "PaddlePaddle/PaddleOCR-VL")
-        dtype = torch.bfloat16 if self.device in ("xpu", "cuda") else torch.float32
-
+    # ---------------------------------------------------------------- 两个 shim
+    def _pre_load(self) -> None:
         _install_causal_mask_shim()                          # shim 1：必须在加载前
-        self._proc = AutoProcessor.from_pretrained(str(model_dir), trust_remote_code=True)
-        model = AutoModelForCausalLM.from_pretrained(
-            str(model_dir), dtype=dtype, trust_remote_code=True)
-        self._model = model.to(self.device).eval()
+
+    def _post_load(self) -> None:
         self._model.config.use_cache = True                  # shim 2：强制 KV cache
         self._model.generation_config.use_cache = True
-        self._torch = torch
-        self._max_new = int(self.options.get("max_new", 4096))
-        mp = self._proc.image_processor.min_pixels
-        self._min_pixels = mp
+        # 双任务的像素上限：Spotting 要更高分辨率才能定准行框
+        self._min_pixels = self._proc.image_processor.min_pixels
         self._ocr_max_pixels = int(self.options.get("ocr_max_pixels", 1280 * 28 * 28))
         self._spot_max_pixels = int(self.options.get("spot_max_pixels", 2048 * 28 * 28))
         self._tasks = self.options.get("tasks", ["md", "spot"])
 
-    def _generate(self, image, prompt: str, max_pixels: int, keep_special: bool) -> str:
-        messages = [{
-            "role": "user",
-            "content": [
-                {"type": "image", "image": image},
-                {"type": "text", "text": prompt},
-            ],
-        }]
-        inputs = self._proc.apply_chat_template(
-            messages, add_generation_prompt=True, tokenize=True,
-            return_dict=True, return_tensors="pt",
+    def _run(self, image, prompt: str, max_pixels: int, keep_special: bool) -> str:
+        return self.generate(
+            image, prompt, keep_special=keep_special,
             images_kwargs={"size": {"shortest_edge": self._min_pixels,
                                     "longest_edge": max_pixels}},
-        ).to(self._model.device)
-        inputs.pop("token_type_ids", None)
-
-        with self._torch.no_grad():
-            gen = self._model.generate(
-                **inputs, max_new_tokens=self._max_new, do_sample=False, use_cache=True)
-        trimmed = [o[len(i):] for i, o in zip(inputs["input_ids"], gen)]
-        return self._proc.batch_decode(
-            trimmed, skip_special_tokens=not keep_special,
-            clean_up_tokenization_spaces=False)[0]
+            use_cache=True)
 
     def infer_image(self, image, page_index: int = 0) -> PageResult:
         w, h = image.size
@@ -97,10 +74,10 @@ class PaddleocrVlBackend(OCRBackend):
         blocks: list[Block] = []
 
         if "md" in self._tasks:
-            markdown = self._generate(
+            markdown = self._run(
                 image, OCR_PROMPT, self._ocr_max_pixels, keep_special=False).strip()
         if "spot" in self._tasks:
-            spot = self._generate(
+            spot = self._run(
                 image, SPOTTING_PROMPT, self._spot_max_pixels, keep_special=True)
             blocks = _parse_spotting(spot, w, h)
         if not markdown and blocks:                          # 兜底：无 md 则拼行
