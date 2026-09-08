@@ -91,15 +91,11 @@ class JobStore:
         return [{"job_id": j.id, "status": j.status.value, "done": j.done,
                  "total": j.total, "created_at": j.created_at} for j in jobs]
 
-    def cancel(self, job_id: str) -> bool:
-        job = self.get(job_id)
-        if job is None or job.status in (JobStatus.done, JobStatus.failed):
-            return False
-        job.cancel.set()
-        return True
-
     def delete(self, job_id: str) -> bool:
-        """移除记录并删除产物目录 / drop the record and its artifacts."""
+        """移除记录并删除产物目录（同时置取消位，让在跑的车道尽快停）。
+
+        Drop the record, signal cancellation, and remove artifacts.
+        """
         with self._lock:
             job = self._jobs.pop(job_id, None)
         if job is None:
